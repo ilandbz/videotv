@@ -14,6 +14,8 @@ class JellyfinClientService
 {
     protected string $baseUrl;
 
+    protected string $publicBaseUrl;
+
     protected ?string $apiKey;
 
     protected ?string $userId;
@@ -40,7 +42,8 @@ class JellyfinClientService
 
     public function __construct()
     {
-        $this->baseUrl = config('jellyfin.url', 'http://localhost:8096');
+        $this->baseUrl = rtrim((string) config('jellyfin.url', 'http://localhost:8096'), '/');
+        $this->publicBaseUrl = rtrim((string) (config('jellyfin.public_url') ?: $this->baseUrl), '/');
         $this->apiKey = config('jellyfin.api_key');
         $this->userId = config('jellyfin.user_id');
         $this->clientName = config('jellyfin.client_name', 'VideoTV');
@@ -217,7 +220,7 @@ class JellyfinClientService
      */
     public function getImageUrl(string $itemId, string $imageType = 'Primary', array $params = []): string
     {
-        $url = "{$this->baseUrl}/Items/{$itemId}/Images/{$imageType}";
+        $url = "{$this->publicBaseUrl}/Items/{$itemId}/Images/{$imageType}";
 
         if (! empty($params)) {
             $url .= '?'.http_build_query($params);
@@ -434,7 +437,6 @@ class JellyfinClientService
             'AudioBitrate' => 192000,
             'MaxAudioChannels' => 2,
             'TranscodingMaxAudioChannels' => 2,
-            'TranscodingProtocol' => 'hls',
             'SegmentContainer' => 'ts',
             'MinSegments' => 1,
             'BreakOnNonKeyFrames' => 'true',
@@ -446,7 +448,7 @@ class JellyfinClientService
 
         $query = http_build_query(array_merge($defaultParams, $params));
 
-        return "{$this->baseUrl}/Videos/{$itemId}/master.m3u8?{$query}";
+        return "{$this->publicBaseUrl}/Videos/{$itemId}/master.m3u8?{$query}";
     }
 
     /**
@@ -476,6 +478,36 @@ class JellyfinClientService
     }
 
     /**
+     * Construye una URL de transcodificación progresiva MP4 (H.264 + AAC) sin depender de HLS.js ni CORS XHR.
+     * Sirve como respaldo universal cuando master.m3u8 falla (manifestLoadError / CORS / proxy).
+     * GET /Videos/{itemId}/stream.mp4
+     *
+     * @param  array<string, mixed>  $params
+     */
+    public function getProgressiveTranscodeUrl(string $itemId, array $params = []): string
+    {
+        $defaultParams = [
+            'MediaSourceId' => $itemId,
+            'DeviceId' => $this->deviceId,
+            'VideoCodec' => 'h264',
+            'AudioCodec' => 'aac',
+            'VideoBitrate' => $this->compatHlsBitrate,
+            'AudioBitrate' => 192000,
+            'MaxAudioChannels' => 2,
+            'TranscodingMaxAudioChannels' => 2,
+            'AllowVideoStreamCopy' => 'false',
+            'AllowAudioStreamCopy' => 'false',
+            'DeInterlace' => 'true',
+            'CopyTimestamps' => 'true',
+            'api_key' => $this->apiKey,
+        ];
+
+        $query = http_build_query(array_merge($defaultParams, $params));
+
+        return "{$this->publicBaseUrl}/Videos/{$itemId}/stream.mp4?{$query}";
+    }
+
+    /**
      * Construye la URL de reproducción directa (Direct Play) para contenedores compatibles (MP4/WebM).
      * GET /Videos/{itemId}/stream
      */
@@ -488,7 +520,7 @@ class JellyfinClientService
             'api_key' => $this->apiKey,
         ]);
 
-        return "{$this->baseUrl}/Videos/{$itemId}/stream?{$query}";
+        return "{$this->publicBaseUrl}/Videos/{$itemId}/stream?{$query}";
     }
 
     /**

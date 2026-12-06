@@ -5,12 +5,12 @@
         @mousemove="onUserActivity"
         @click="onUserActivity"
     >
-        <!-- Elemento de Video HTML5 controlado por Direct Play o HLS.js -->
+        <!-- Elemento de Video HTML5 controlado por Direct Play, MP4 Progresivo o HLS.js -->
         <video
             ref="videoRef"
             class="videotv-video-element"
             playsinline
-            crossorigin="anonymous"
+            :crossorigin="externalSubtitleTracks.length > 0 ? 'anonymous' : null"
             @timeupdate="onTimeUpdate"
             @loadedmetadata="onLoadedMetadata"
             @play="onVideoPlay"
@@ -48,22 +48,37 @@
         <div
             v-if="playbackError"
             class="position-absolute top-50 start-50 translate-middle text-center bg-dark bg-opacity-95 border border-secondary border-opacity-50 rounded-4 p-4 shadow-lg"
-            style="z-index: 2030; max-width: 440px; width: 90%;"
+            style="z-index: 2030; max-width: 500px; width: 92%;"
             @click.stop
         >
             <i class="fa-solid fa-triangle-exclamation text-warning display-5 mb-3 d-block"></i>
-            <h5 class="fw-bold text-white mb-2">No se pudo decodificar este video</h5>
-            <p class="small text-secondary mb-3">
+            <h5 class="fw-bold text-white mb-2">No se pudo reproducir este video</h5>
+            <p class="small text-secondary mb-2">
                 {{ playbackError }}
             </p>
+            <div
+                v-if="playbackDiagnostic"
+                class="small text-warning bg-black bg-opacity-75 border border-secondary border-opacity-25 rounded-3 px-3 py-2 mb-3 text-start text-break"
+                style="font-family: monospace; font-size: 0.74rem;"
+            >
+                {{ playbackDiagnostic }}
+            </div>
             <div class="d-flex justify-content-center gap-2 flex-wrap">
                 <button
                     type="button"
                     class="btn btn-sm btn-videotv-red px-3"
+                    @click="forceProgressiveMode"
+                >
+                    <i class="fa-solid fa-film me-1"></i>
+                    Probar MP4 Transcodificado (Sin HLS)
+                </button>
+                <button
+                    type="button"
+                    class="btn btn-sm btn-outline-warning px-3"
                     @click="forceCompatibilityMode"
                 >
                     <i class="fa-solid fa-wand-magic-sparkles me-1"></i>
-                    Forzar Modo Compatibilidad (H.264)
+                    Reintentar HLS H.264
                 </button>
                 <button
                     type="button"
@@ -494,6 +509,7 @@ const showEpisodesPopover = ref(false);
 const showNextEpisodePreview = ref(false);
 const seekFeedback = ref(null);
 const playbackError = ref(null);
+const playbackDiagnostic = ref('');
 
 const media = ref(null);
 const playSessionId = ref(null);
@@ -567,18 +583,23 @@ const activeModeBadge = computed(() => {
     const preset = qualityPresets.value.find((p) => p.id === activePresetId.value);
     if (preset?.badge) return preset.badge;
     if (activePlaybackMode.value === 'direct') return 'DIRECT PLAY';
+    if (activePlaybackMode.value === 'progressive') return 'MP4 COMPAT';
     if (activePlaybackMode.value === 'compat_hls') return 'COMPAT H.264';
     return 'HLS.js';
 });
 
 const activeModeBadgeClass = computed(() => {
     if (activePlaybackMode.value === 'direct') return 'bg-success';
+    if (activePlaybackMode.value === 'progressive') return 'bg-info text-dark fw-bold';
     if (activePlaybackMode.value === 'compat_hls') return 'bg-warning text-dark fw-bold';
     return 'bg-danger';
 });
 
 const bufferingMessage = computed(() => {
     if (loading.value) return 'Negociando reproducción con Jellyfin...';
+    if (activePlaybackMode.value === 'progressive') {
+        return 'Iniciando transcodificación MP4 compatible (H.264 + AAC)...';
+    }
     if (activePlaybackMode.value === 'compat_hls') {
         return 'Transcodificando video a H.264 compatible (AVI / formato antiguo)...';
     }
@@ -656,12 +677,24 @@ function buildPlaybackQueue(stream) {
             url: stream.compat_hls_url,
             label: 'Compatibilidad Universal H.264',
         });
+        pushCandidate({
+            presetId: 'progressive',
+            mode: 'progressive',
+            url: stream.progressive_transcode_url,
+            label: 'MP4 Transcodificado (Sin HLS)',
+        });
     } else if (recommended === 'compat_hls') {
         pushCandidate({
             presetId: 'compat',
             mode: 'compat_hls',
             url: stream?.compat_hls_url || stream?.hls_manifest_url,
             label: 'Compatibilidad Universal H.264',
+        });
+        pushCandidate({
+            presetId: 'progressive',
+            mode: 'progressive',
+            url: stream?.progressive_transcode_url,
+            label: 'MP4 Transcodificado (Sin HLS)',
         });
         pushCandidate({
             presetId: '1080p',
@@ -681,6 +714,12 @@ function buildPlaybackQueue(stream) {
             mode: 'compat_hls',
             url: stream?.compat_hls_url,
             label: 'Compatibilidad Universal H.264',
+        });
+        pushCandidate({
+            presetId: 'progressive',
+            mode: 'progressive',
+            url: stream?.progressive_transcode_url,
+            label: 'MP4 Transcodificado (Sin HLS)',
         });
         if (stream?.can_direct_play && stream?.direct_stream_url) {
             pushCandidate({
@@ -707,6 +746,7 @@ function buildPlaybackQueue(stream) {
 async function initializePlayer(itemId, options = {}) {
     loading.value = true;
     playbackError.value = null;
+    playbackDiagnostic.value = '';
     actualResolutionLabel.value = '';
     clearBlackScreenWatchdog();
     destroyHls();
@@ -792,6 +832,17 @@ async function initializePlayer(itemId, options = {}) {
     }
 }
 
+function sanitizeUrlForDiagnostic(rawUrl) {
+    if (!rawUrl) return '';
+    try {
+        const parsed = new URL(rawUrl, window.location.origin);
+        parsed.searchParams.delete('api_key');
+        return `${parsed.origin}${parsed.pathname}`;
+    } catch {
+        return rawUrl.split('?')[0];
+    }
+}
+
 function startCandidate(candidate, resumeSeconds = 0) {
     const video = videoRef.value;
     if (!video || !candidate?.url) return;
@@ -804,7 +855,7 @@ function startCandidate(candidate, resumeSeconds = 0) {
     activePresetId.value = candidate.presetId || '';
     pendingResumeSeconds = resumeSeconds;
 
-    if (candidate.mode === 'direct') {
+    if (candidate.mode === 'direct' || candidate.mode === 'progressive') {
         playDirectSource(video, candidate.url, resumeSeconds);
         return;
     }
@@ -812,14 +863,23 @@ function startCandidate(candidate, resumeSeconds = 0) {
     attachHlsSource(video, candidate.url, resumeSeconds);
 }
 
-function advancePlaybackFallback(reason) {
+function advancePlaybackFallback(reason, diagnostic = '') {
+    if (diagnostic) {
+        playbackDiagnostic.value = diagnostic;
+    }
+
     const nextIndex = playbackQueueIndex + 1;
     if (nextIndex < playbackQueue.length) {
         const resumeAt = Math.max(pendingResumeSeconds, currentTime.value || 0);
         playbackQueueIndex = nextIndex;
         const nextCandidate = playbackQueue[nextIndex];
 
-        if (nextCandidate.mode === 'compat_hls') {
+        if (nextCandidate.mode === 'progressive') {
+            Toast.fire({
+                icon: 'info',
+                title: 'HLS no respondió; probando MP4 transcodificado (H.264 + AAC)...',
+            });
+        } else if (nextCandidate.mode === 'compat_hls') {
             Toast.fire({
                 icon: 'info',
                 title: 'Activando modo compatibilidad H.264 para este video...',
@@ -834,7 +894,7 @@ function advancePlaybackFallback(reason) {
     isPlaying.value = false;
     playbackError.value =
         reason ||
-        'El navegador no pudo decodificar el archivo original y la transcodificación HLS no respondió.';
+        'El navegador no pudo decodificar el archivo original y la transcodificación de Jellyfin no respondió.';
     return false;
 }
 
@@ -911,7 +971,26 @@ function attachHlsSource(video, manifestUrl, resumeSeconds = 0) {
                 }
             }
 
-            advancePlaybackFallback(`Error HLS (${data.details || data.type}).`);
+            const httpCode = data.response?.code;
+            const targetEndpoint = sanitizeUrlForDiagnostic(data.url || manifestUrl);
+            let hint = '';
+            if (httpCode === 0) {
+                hint = 'Bloqueo de red/CORS/HTTPS Mixed Content o URL de Jellyfin inaccesible desde el navegador.';
+            } else if (httpCode === 401 || httpCode === 403) {
+                hint = 'Jellyfin rechazó la autorización (revisa JELLYFIN_API_KEY).';
+            } else if (httpCode === 400 || httpCode === 500) {
+                hint = 'Jellyfin/FFmpeg devolvió error al transcodificar (revisa aceleración por hardware o logs de Jellyfin).';
+            }
+            const diagnostic = [
+                `HLS ${data.details || data.type}`,
+                httpCode !== undefined ? `HTTP ${httpCode}` : null,
+                targetEndpoint || null,
+                hint || null,
+            ]
+                .filter(Boolean)
+                .join(' · ');
+
+            advancePlaybackFallback(`Error HLS (${data.details || data.type}).`, diagnostic);
         });
     } else if (video.canPlayType('application/vnd.apple.mpegurl')) {
         playDirectSource(video, manifestUrl, resumeSeconds);
@@ -956,8 +1035,16 @@ function onVideoElementError() {
     // Evitar reaccionar si se destruyó la fuente al salir
     const video = videoRef.value;
     if (!video || !video.getAttribute('src')) return;
-    if (activePlaybackMode.value === 'direct') {
-        advancePlaybackFallback('El navegador no pudo reproducir el archivo directo.');
+    if (activePlaybackMode.value === 'direct' || activePlaybackMode.value === 'progressive') {
+        const code = video.error?.code;
+        const endpoint = sanitizeUrlForDiagnostic(video.currentSrc || video.getAttribute('src'));
+        const diag = `HTML5 Video Error (code ${code || '?'}) · ${endpoint}`;
+        advancePlaybackFallback(
+            activePlaybackMode.value === 'progressive'
+                ? 'Jellyfin no pudo entregar el flujo MP4 transcodificado.'
+                : 'El navegador no pudo reproducir el archivo directo.',
+            diag
+        );
     }
 }
 
@@ -966,6 +1053,7 @@ function selectQualityPreset(preset) {
     showQualityPopover.value = false;
 
     const compatPreset = qualityPresets.value.find((p) => p.id === 'compat');
+    const progressivePreset = qualityPresets.value.find((p) => p.id === 'progressive');
     playbackQueue = [
         {
             presetId: preset.id,
@@ -983,6 +1071,16 @@ function selectQualityPreset(preset) {
                   },
               ]
             : []),
+        ...(progressivePreset && progressivePreset.id !== preset.id
+            ? [
+                  {
+                      presetId: progressivePreset.id,
+                      mode: progressivePreset.mode,
+                      url: progressivePreset.url,
+                      label: progressivePreset.label,
+                  },
+              ]
+            : []),
     ];
     playbackQueueIndex = 0;
 
@@ -992,6 +1090,15 @@ function selectQualityPreset(preset) {
     });
 
     startCandidate(playbackQueue[0], resumeAt);
+}
+
+function forceProgressiveMode() {
+    const progressivePreset = qualityPresets.value.find((p) => p.id === 'progressive');
+    if (progressivePreset) {
+        selectQualityPreset(progressivePreset);
+    } else if (route.params.itemId) {
+        initializePlayer(route.params.itemId, { resumeAt: currentTime.value || 0 });
+    }
 }
 
 function forceCompatibilityMode() {

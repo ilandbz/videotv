@@ -346,7 +346,7 @@ class StreamController extends Controller
 
         $videoStream = null;
         $primaryAudioStream = null;
-        $jellyfinBaseUrl = rtrim((string) config('jellyfin.url'), '/');
+        $jellyfinBaseUrl = rtrim((string) (config('jellyfin.public_url') ?: config('jellyfin.url')), '/');
         $jellyfinApiKey = (string) config('jellyfin.api_key');
 
         if ($primarySource && ! empty($primarySource['MediaStreams'])) {
@@ -412,9 +412,15 @@ class StreamController extends Controller
 
         $targetHlsBitrate = $this->calculateTargetHlsBitrate($videoInfo);
 
-        // URL universal de compatibilidad (siempre transcodifica limpio a H.264 8-bit + AAC + DeInterlace)
+        // URL universal de compatibilidad HLS (siempre transcodifica limpio a H.264 8-bit + AAC + DeInterlace)
+        $compatBitrate = min($targetHlsBitrate, (int) config('jellyfin.compat_hls_bitrate', 12000000));
         $compatHlsUrl = $this->jellyfin->getCompatibleTranscodeUrl($playableItemId, array_merge($hlsBaseParams, [
-            'VideoBitrate' => min($targetHlsBitrate, (int) config('jellyfin.compat_hls_bitrate', 12000000)),
+            'VideoBitrate' => $compatBitrate,
+        ]));
+
+        // URL de transcodificación progresiva MP4 (respaldo sin HLS.js ni CORS XHR cuando master.m3u8 falla)
+        $progressiveTranscodeUrl = $this->jellyfin->getProgressiveTranscodeUrl($playableItemId, array_merge($hlsBaseParams, [
+            'VideoBitrate' => $compatBitrate,
         ]));
 
         // Construir URL del manifiesto maestro HLS (evitando stream-copy en formatos antiguos/AVI)
@@ -449,7 +455,8 @@ class StreamController extends Controller
             $videoInfo,
             $canDirectPlay,
             $directStreamUrl,
-            $compatHlsUrl
+            $compatHlsUrl,
+            $progressiveTranscodeUrl
         );
 
         // Solo usar URL demo si el ítem es explícitamente un ítem semilla demo
@@ -505,6 +512,7 @@ class StreamController extends Controller
                     'can_direct_play' => $canDirectPlay,
                     'hls_manifest_url' => $hlsManifestUrl,
                     'compat_hls_url' => $compatHlsUrl,
+                    'progressive_transcode_url' => $progressiveTranscodeUrl,
                     'direct_stream_url' => $directStreamUrl,
                     'fallback_hls_url' => $fallbackHlsUrl,
                     'play_session_id' => $playSessionId,
@@ -877,7 +885,8 @@ class StreamController extends Controller
         array $videoInfo,
         bool $canDirectPlay,
         string $directStreamUrl,
-        string $compatHlsUrl
+        string $compatHlsUrl,
+        string $progressiveTranscodeUrl
     ): array {
         $presets = [];
 
@@ -937,10 +946,18 @@ class StreamController extends Controller
 
         $presets[] = [
             'id' => 'compat',
-            'label' => 'Compatibilidad Universal (AVI / Antiguos)',
+            'label' => 'Compatibilidad Universal (HLS H.264)',
             'badge' => 'COMPAT H.264',
             'mode' => 'compat_hls',
             'url' => $compatHlsUrl,
+        ];
+
+        $presets[] = [
+            'id' => 'progressive',
+            'label' => 'MP4 Transcodificado (Sin HLS · Máxima compatibilidad)',
+            'badge' => 'MP4 COMPAT',
+            'mode' => 'progressive',
+            'url' => $progressiveTranscodeUrl,
         ];
 
         return $presets;

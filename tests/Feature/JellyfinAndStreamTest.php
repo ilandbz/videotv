@@ -399,6 +399,11 @@ class JellyfinAndStreamTest extends TestCase
         $this->assertStringContainsString('AllowAudioStreamCopy=false', $hlsUrl);
         $this->assertStringContainsString('RequireAvc=true', $hlsUrl);
         $this->assertStringContainsString('DeInterlace=true', $hlsUrl);
+
+        $progressiveUrl = (string) $response->json('data.stream.progressive_transcode_url');
+        $this->assertStringContainsString('/Videos/'.$this->movie->jellyfin_item_id.'/stream.mp4', $progressiveUrl);
+        $this->assertStringContainsString('VideoCodec=h264', $progressiveUrl);
+        $this->assertStringContainsString('AudioCodec=aac', $progressiveUrl);
     }
 
     public function test_show_endpoint_resolves_series_item_to_first_playable_episode(): void

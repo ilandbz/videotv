@@ -7,6 +7,7 @@ return [
     |--------------------------------------------------------------------------
     */
     'url' => rtrim(env('JELLYFIN_SERVER_URL', 'http://localhost:8096'), '/'),
+    'public_url' => rtrim(env('JELLYFIN_PUBLIC_URL') ?: env('JELLYFIN_SERVER_URL', 'http://localhost:8096'), '/'),
     'api_key' => env('JELLYFIN_API_KEY', ''),
     'user_id' => env('JELLYFIN_USER_ID', ''),
 
