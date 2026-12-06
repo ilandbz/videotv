@@ -69,15 +69,14 @@ class User extends Authenticatable
 
     /**
      * Devuelve los privilegios efectivos de catálogo normalizados.
+     * La categoría adultos (+18) permanece desactivada por defecto para todos
+     * (incluidos administradores) hasta habilitarse explícitamente.
      *
      * @return array{movies: bool, series: bool, adult: bool}
      */
     public function effectiveCatalogPermissions(): array
     {
-        $defaults = $this->is_admin
-            ? ['movies' => true, 'series' => true, 'adult' => true]
-            : self::DEFAULT_CATALOG_PERMISSIONS;
-
+        $defaults = self::DEFAULT_CATALOG_PERMISSIONS;
         $configured = is_array($this->catalog_permissions) ? $this->catalog_permissions : [];
 
         return [

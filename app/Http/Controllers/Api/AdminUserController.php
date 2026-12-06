@@ -67,7 +67,7 @@ class AdminUserController extends Controller
         ]);
 
         $isAdmin = (bool) ($validated['is_admin'] ?? false);
-        $permissions = $this->normalizePermissions($validated['catalog_permissions'] ?? null, $isAdmin);
+        $permissions = $this->normalizePermissions($validated['catalog_permissions'] ?? null);
 
         $user = DB::transaction(function () use ($validated, $isAdmin, $permissions): User {
             $created = User::create([
@@ -171,8 +171,7 @@ class AdminUserController extends Controller
             'is_admin' => $targetIsAdmin,
             'subscription_status' => $targetStatus,
             'catalog_permissions' => $this->normalizePermissions(
-                $validated['catalog_permissions'] ?? $user->effectiveCatalogPermissions(),
-                $targetIsAdmin
+                $validated['catalog_permissions'] ?? $user->effectiveCatalogPermissions()
             ),
         ];
 
@@ -236,16 +235,14 @@ class AdminUserController extends Controller
 
     /**
      * Normaliza el arreglo de permisos de catálogo.
+     * Por defecto la categoría adultos (+18) queda desactivada para cualquier cuenta.
      *
      * @param  array<string, mixed>|null  $permissions
      * @return array{movies: bool, series: bool, adult: bool}
      */
-    protected function normalizePermissions(?array $permissions, bool $isAdmin): array
+    protected function normalizePermissions(?array $permissions): array
     {
-        $defaults = $isAdmin
-            ? ['movies' => true, 'series' => true, 'adult' => true]
-            : User::DEFAULT_CATALOG_PERMISSIONS;
-
+        $defaults = User::DEFAULT_CATALOG_PERMISSIONS;
         $input = is_array($permissions) ? $permissions : [];
 
         return [

@@ -170,6 +170,58 @@ class CatalogPrivilegesAndAdultContentTest extends TestCase
         $this->assertTrue($standardMovie->fresh()->is_adult);
     }
 
+    public function test_adult_catalog_is_disabled_by_default_even_for_admins_until_explicitly_enabled(): void
+    {
+        $adminProfile = $this->admin->profiles()->where('name', 'Principal')->firstOrFail();
+
+        // Por defecto, incluso el admin tiene adult=false
+        $this->actingAs($this->admin)
+            ->withHeader('X-Profile-Id', $adminProfile->id)
+            ->getJson('/api/stream/home')
+            ->assertStatus(200)
+            ->assertJsonPath('catalog_permissions.adult', false)
+            ->assertJsonCount(0, 'data.adult');
+
+        $this->actingAs($this->admin)
+            ->withHeader('X-Profile-Id', $adminProfile->id)
+            ->getJson("/api/stream/{$this->adultItem->jellyfin_item_id}")
+            ->assertStatus(403);
+
+        // Un nuevo usuario admin creado sin permisos explícitos también nace con adult=false
+        $newAdminResponse = $this->actingAs($this->admin)->postJson('/api/admin/users', [
+            'name' => 'Otro Admin',
+            'email' => 'admin2@videotv.app',
+            'password' => 'AdminPass123',
+            'is_admin' => true,
+        ]);
+
+        $newAdminResponse->assertStatus(201)
+            ->assertJsonPath('data.catalog_permissions.adult', false);
+
+        // Cuando se habilita explícitamente desde la configuración de usuarios, ya puede acceder
+        $this->actingAs($this->admin)
+            ->putJson("/api/admin/users/{$this->admin->id}", [
+                'name' => $this->admin->name,
+                'email' => $this->admin->email,
+                'is_admin' => true,
+                'subscription_status' => 'active',
+                'catalog_permissions' => [
+                    'movies' => true,
+                    'series' => true,
+                    'adult' => true,
+                ],
+            ])
+            ->assertStatus(200)
+            ->assertJsonPath('data.catalog_permissions.adult', true);
+
+        $this->actingAs($this->admin->fresh())
+            ->withHeader('X-Profile-Id', $adminProfile->id)
+            ->getJson('/api/stream/home')
+            ->assertStatus(200)
+            ->assertJsonPath('catalog_permissions.adult', true)
+            ->assertJsonCount(1, 'data.adult');
+    }
+
     public function test_sync_catalog_detects_adult_items_by_path_and_preserves_manual_flags(): void
     {
         $manualMovie = MediaCatalog::where('jellyfin_item_id', 'a1b2c3d4e5f67890123456789abcdef0')->firstOrFail();

@@ -124,6 +124,13 @@ class SyncJellyfinCatalogCommand extends Command
                                     'DisplayTitle' => $stream['DisplayTitle'] ?? null,
                                     'IsDefault' => $stream['IsDefault'] ?? false,
                                     'Index' => $stream['Index'] ?? null,
+                                    'Width' => $stream['Width'] ?? null,
+                                    'Height' => $stream['Height'] ?? null,
+                                    'BitRate' => $stream['BitRate'] ?? null,
+                                    'BitDepth' => $stream['BitDepth'] ?? null,
+                                    'VideoRange' => $stream['VideoRange'] ?? null,
+                                    'IsInterlaced' => $stream['IsInterlaced'] ?? false,
+                                    'Channels' => $stream['Channels'] ?? null,
                                 ];
                             }, is_array($source['MediaStreams'] ?? null) ? $source['MediaStreams'] : []),
                         ];

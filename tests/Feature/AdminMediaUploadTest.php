@@ -181,4 +181,77 @@ class AdminMediaUploadTest extends TestCase
             'jellyfin_item_id' => 'd8a5c1e7c3d109f4619293b36bcbf1d2',
         ]);
     }
+
+    public function test_multipart_upload_lifecycle_supports_large_4k_files_and_legacy_avi_mime(): void
+    {
+        Http::fake([
+            '*/Library/Refresh*' => Http::response([], 204),
+        ]);
+
+        // 12 GB 4K movie upload via multipart endpoints
+        $initResponse = $this->actingAs($this->user)->postJson('/api/admin/media/multipart/initiate', [
+            'type' => 'movie',
+            'title' => 'Dune Part Two',
+            'year' => 2024,
+            'filename' => 'dune_4k.mkv',
+            'file_size' => 12 * 1024 * 1024 * 1024,
+        ]);
+
+        $initResponse->assertStatus(200)
+            ->assertJsonPath('status', 'success')
+            ->assertJsonPath('target_path', 'movies/Dune Part Two (2024)/Dune Part Two (2024).mkv');
+
+        $uploadId = (string) $initResponse->json('upload_id');
+        $targetPath = (string) $initResponse->json('target_path');
+        $this->assertNotEmpty($uploadId);
+        $this->assertGreaterThan(1, (int) $initResponse->json('parts_count'));
+
+        $partResponse = $this->actingAs($this->user)->postJson('/api/admin/media/multipart/presign-part', [
+            'target_path' => $targetPath,
+            'upload_id' => $uploadId,
+            'part_number' => 1,
+        ]);
+
+        $partResponse->assertStatus(200)
+            ->assertJsonPath('status', 'success')
+            ->assertJsonPath('part_number', 1);
+        $this->assertNotEmpty($partResponse->json('upload_url'));
+
+        $completeResponse = $this->actingAs($this->user)->postJson('/api/admin/media/multipart/complete', [
+            'target_path' => $targetPath,
+            'upload_id' => $uploadId,
+            'title' => 'Dune Part Two',
+            'parts' => [
+                ['part_number' => 1, 'etag' => '"etag-part-1"'],
+            ],
+        ]);
+
+        $completeResponse->assertStatus(200)
+            ->assertJsonPath('status', 'success')
+            ->assertJsonPath('parts_completed', 1)
+            ->assertJsonPath('jellyfin_refresh_dispatched', true);
+
+        $abortResponse = $this->actingAs($this->user)->postJson('/api/admin/media/multipart/abort', [
+            'target_path' => $targetPath,
+            'upload_id' => $uploadId,
+        ]);
+
+        $abortResponse->assertStatus(200)
+            ->assertJsonPath('status', 'success');
+
+        // Legacy AVI MIME detection
+        $aviResponse = $this->actingAs($this->user)->postJson('/api/admin/media/presigned-upload-url', [
+            'type' => 'show',
+            'title' => 'The Mask The Animated Series',
+            'year' => 1995,
+            'season' => 1,
+            'episode' => 1,
+            'episode_title' => 'The Terrible Twos',
+            'filename' => 'mask_1x01.avi',
+        ]);
+
+        $aviResponse->assertStatus(200)
+            ->assertJsonPath('headers.Content-Type', 'video/x-msvideo')
+            ->assertJsonPath('target_path', 'shows/The Mask The Animated Series (1995)/Season 01/The Mask The Animated Series - S01E01 - The Terrible Twos.avi');
+    }
 }

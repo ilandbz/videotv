@@ -32,6 +32,12 @@ class JellyfinClientService
 
     protected int $retrySleep;
 
+    protected int $maxStreamingBitrate;
+
+    protected int $defaultHlsBitrate;
+
+    protected int $compatHlsBitrate;
+
     public function __construct()
     {
         $this->baseUrl = config('jellyfin.url', 'http://localhost:8096');
@@ -44,6 +50,9 @@ class JellyfinClientService
         $this->timeout = config('jellyfin.timeout', 15);
         $this->retries = config('jellyfin.retries', 3);
         $this->retrySleep = config('jellyfin.retry_sleep', 200);
+        $this->maxStreamingBitrate = (int) config('jellyfin.max_streaming_bitrate', 80000000);
+        $this->defaultHlsBitrate = (int) config('jellyfin.default_hls_bitrate', 20000000);
+        $this->compatHlsBitrate = (int) config('jellyfin.compat_hls_bitrate', 12000000);
     }
 
     /**
@@ -234,39 +243,169 @@ class JellyfinClientService
     }
 
     /**
-     * Negocia y obtiene la información de reproducción (PlayBackInfo).
-     * POST /Items/{itemId}/PlaybackInfo
+     * Obtiene los episodios reproducibles de una serie desde Jellyfin.
+     * GET /Shows/{seriesId}/Episodes
+     *
+     * @param  array<string, mixed>  $params
+     * @return array<string, mixed>
      */
-    public function getPlaybackInfo(string $itemId, ?string $userId = null, array $deviceProfile = []): array
+    public function getSeriesEpisodes(string $seriesId, ?string $userId = null, array $params = []): array
     {
         $targetUserId = $userId ?: $this->userId;
 
-        $defaultProfile = [
-            'MaxStreamingBitrate' => 20000000,
+        $defaultParams = [
+            'Fields' => 'Overview,MediaSources,Path',
+            'IsMissing' => 'false',
+        ];
+
+        if ($targetUserId) {
+            $defaultParams['UserId'] = $targetUserId;
+        }
+
+        $queryParams = array_map(
+            static fn ($value) => is_bool($value) ? ($value ? 'true' : 'false') : $value,
+            array_merge($defaultParams, $params)
+        );
+
+        try {
+            $response = $this->client()->get("/Shows/{$seriesId}/Episodes", $queryParams);
+
+            return $this->handleResponse($response, "getSeriesEpisodes({$seriesId})");
+        } catch (\Throwable $e) {
+            Log::warning("[Jellyfin API] Excepción al obtener episodios de la serie {$seriesId}: {$e->getMessage()}");
+
+            return ['Items' => []];
+        }
+    }
+
+    /**
+     * Construye un DeviceProfile web realista para Jellyfin que preserva 4K/HD
+     * mediante Direct Play solo en contenedores/códecs soportados por el navegador
+     * y fuerza transcodificación H.264 + AAC para AVI, MKV y códecs antiguos.
+     *
+     * @return array<string, mixed>
+     */
+    public function buildWebDeviceProfile(?int $maxBitrate = null, bool $supportsHevc = false): array
+    {
+        $bitrate = $maxBitrate ?? $this->maxStreamingBitrate;
+        $mp4VideoCodecs = $supportsHevc ? 'h264,hevc,vp9,av1' : 'h264,vp9,av1';
+        $hlsVideoCodecs = $supportsHevc ? 'h264,hevc' : 'h264';
+
+        return [
+            'MaxStreamingBitrate' => $bitrate,
+            'MaxStaticBitrate' => $bitrate,
             'DirectPlayProfiles' => [
                 [
-                    'Container' => 'mp4,mkv,webm',
+                    'Container' => 'mp4,m4v',
                     'Type' => 'Video',
-                    'VideoCodec' => 'h264,hevc,vp9,av1',
+                    'VideoCodec' => $mp4VideoCodecs,
                     'AudioCodec' => 'aac,mp3,opus,flac',
+                ],
+                [
+                    'Container' => 'webm',
+                    'Type' => 'Video',
+                    'VideoCodec' => 'vp8,vp9,av1',
+                    'AudioCodec' => 'opus,vorbis',
                 ],
             ],
             'TranscodingProfiles' => [
                 [
                     'Container' => 'ts',
                     'Type' => 'Video',
-                    'VideoCodec' => 'h264',
+                    'VideoCodec' => $hlsVideoCodecs,
                     'AudioCodec' => 'aac',
                     'Protocol' => 'hls',
                     'Context' => 'Streaming',
+                    'MaxAudioChannels' => '2',
+                    'MinSegments' => '1',
+                    'BreakOnNonKeyFrames' => true,
+                    'CopyTimestamps' => true,
+                    'EnableSubtitlesInManifest' => false,
                 ],
             ],
+            'CodecProfiles' => [
+                [
+                    'Type' => 'Video',
+                    'Codec' => 'h264',
+                    'Conditions' => [
+                        [
+                            'Condition' => 'NotEquals',
+                            'Property' => 'IsAnamorphic',
+                            'Value' => 'true',
+                            'IsRequired' => false,
+                        ],
+                        [
+                            'Condition' => 'EqualsAny',
+                            'Property' => 'VideoProfile',
+                            'Value' => 'high|main|baseline|constrained baseline',
+                            'IsRequired' => false,
+                        ],
+                        [
+                            'Condition' => 'LessThanEqual',
+                            'Property' => 'VideoBitDepth',
+                            'Value' => '8',
+                            'IsRequired' => false,
+                        ],
+                        [
+                            'Condition' => 'LessThanEqual',
+                            'Property' => 'VideoLevel',
+                            'Value' => '52',
+                            'IsRequired' => false,
+                        ],
+                        [
+                            'Condition' => 'NotEquals',
+                            'Property' => 'IsInterlaced',
+                            'Value' => 'true',
+                            'IsRequired' => false,
+                        ],
+                    ],
+                ],
+            ],
+            'SubtitleProfiles' => [
+                ['Format' => 'vtt', 'Method' => 'External'],
+                ['Format' => 'srt', 'Method' => 'External'],
+                ['Format' => 'ass', 'Method' => 'External'],
+                ['Format' => 'ssa', 'Method' => 'External'],
+            ],
         ];
+    }
+
+    /**
+     * Negocia y obtiene la información de reproducción (PlayBackInfo).
+     * POST /Items/{itemId}/PlaybackInfo
+     *
+     * @param  array<string, mixed>  $deviceProfile
+     * @param  array<string, mixed>  $options
+     * @return array<string, mixed>
+     */
+    public function getPlaybackInfo(
+        string $itemId,
+        ?string $userId = null,
+        array $deviceProfile = [],
+        array $options = []
+    ): array {
+        $targetUserId = $userId ?: $this->userId;
+        $maxBitrate = isset($options['max_bitrate']) ? (int) $options['max_bitrate'] : $this->maxStreamingBitrate;
+        $supportsHevc = (bool) ($options['supports_hevc'] ?? false);
 
         $payload = [
-            'UserId' => $targetUserId,
-            'DeviceProfile' => ! empty($deviceProfile) ? $deviceProfile : $defaultProfile,
+            'MaxStreamingBitrate' => $maxBitrate,
+            'EnableDirectPlay' => (bool) ($options['enable_direct_play'] ?? true),
+            'EnableDirectStream' => (bool) ($options['enable_direct_stream'] ?? true),
+            'EnableTranscoding' => true,
+            'AutoOpenLiveStream' => true,
+            'DeviceProfile' => ! empty($deviceProfile)
+                ? $deviceProfile
+                : $this->buildWebDeviceProfile($maxBitrate, $supportsHevc),
         ];
+
+        if (! empty($targetUserId)) {
+            $payload['UserId'] = $targetUserId;
+        }
+
+        if (isset($options['audio_stream_index']) && is_numeric($options['audio_stream_index'])) {
+            $payload['AudioStreamIndex'] = (int) $options['audio_stream_index'];
+        }
 
         try {
             $response = $this->client()->post("/Items/{$itemId}/PlaybackInfo", $payload);
@@ -281,6 +420,8 @@ class JellyfinClientService
     /**
      * Construye la URL completa del manifiesto maestro HLS (master.m3u8).
      * GET /Videos/{itemId}/master.m3u8
+     *
+     * @param  array<string, mixed>  $params
      */
     public function getMasterPlaylistUrl(string $itemId, array $params = []): string
     {
@@ -289,13 +430,15 @@ class JellyfinClientService
             'DeviceId' => $this->deviceId,
             'VideoCodec' => 'h264',
             'AudioCodec' => 'aac',
-            'VideoBitrate' => 8000000,
+            'VideoBitrate' => $this->defaultHlsBitrate,
             'AudioBitrate' => 192000,
             'MaxAudioChannels' => 2,
             'TranscodingMaxAudioChannels' => 2,
+            'TranscodingProtocol' => 'hls',
             'SegmentContainer' => 'ts',
             'MinSegments' => 1,
             'BreakOnNonKeyFrames' => 'true',
+            'CopyTimestamps' => 'true',
             'AllowVideoStreamCopy' => 'true',
             'AllowAudioStreamCopy' => 'true',
             'api_key' => $this->apiKey,
@@ -304,6 +447,32 @@ class JellyfinClientService
         $query = http_build_query(array_merge($defaultParams, $params));
 
         return "{$this->baseUrl}/Videos/{$itemId}/master.m3u8?{$query}";
+    }
+
+    /**
+     * Construye una URL HLS de compatibilidad universal (H.264 8-bit + AAC estéreo).
+     * Deshabilita stream-copy y activa desentrelazado para reproducir sin pantalla negra
+     * archivos .avi, DivX, Xvid, MPEG-4 antiguo, MPEG-2, WMV, FLV y pistas de audio heredadas.
+     *
+     * @param  array<string, mixed>  $params
+     */
+    public function getCompatibleTranscodeUrl(string $itemId, array $params = []): string
+    {
+        return $this->getMasterPlaylistUrl($itemId, array_merge([
+            'VideoCodec' => 'h264',
+            'AudioCodec' => 'aac',
+            'VideoBitrate' => $this->compatHlsBitrate,
+            'AudioBitrate' => 192000,
+            'MaxAudioChannels' => 2,
+            'TranscodingMaxAudioChannels' => 2,
+            'AllowVideoStreamCopy' => 'false',
+            'AllowAudioStreamCopy' => 'false',
+            'RequireAvc' => 'true',
+            'DeInterlace' => 'true',
+            'CopyTimestamps' => 'true',
+            'BreakOnNonKeyFrames' => 'true',
+            'SegmentContainer' => 'ts',
+        ], $params));
     }
 
     /**

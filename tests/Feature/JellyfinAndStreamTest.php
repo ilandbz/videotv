@@ -292,4 +292,167 @@ class JellyfinAndStreamTest extends TestCase
             ->getJson("/api/stream/{$pg13Movie->jellyfin_item_id}")
             ->assertStatus(403);
     }
+
+    public function test_show_endpoint_recommends_direct_play_for_4k_mp4_and_exposes_high_bitrate_presets(): void
+    {
+        Http::fake([
+            '*/Items/*/PlaybackInfo*' => Http::response([
+                'PlaySessionId' => 'session_4k_001',
+                'MediaSources' => [
+                    [
+                        'Id' => $this->movie->jellyfin_item_id,
+                        'Container' => 'mov,mp4,m4a,3gp,3g2,mj2',
+                        'Path' => '/media/movies/Sample 4K (2025)/Sample 4K (2025).mp4',
+                        'Bitrate' => 38000000,
+                        'SupportsDirectPlay' => true,
+                        'MediaStreams' => [
+                            [
+                                'Type' => 'Video',
+                                'Codec' => 'h264',
+                                'Width' => 3840,
+                                'Height' => 2160,
+                                'BitDepth' => 8,
+                                'IsInterlaced' => false,
+                                'VideoRange' => 'SDR',
+                                'BitRate' => 36000000,
+                                'Index' => 0,
+                            ],
+                            [
+                                'Type' => 'Audio',
+                                'Codec' => 'aac',
+                                'Language' => 'es',
+                                'DisplayTitle' => 'Español AAC 5.1',
+                                'Channels' => 6,
+                                'IsDefault' => true,
+                                'Index' => 1,
+                            ],
+                        ],
+                    ],
+                ],
+            ], 200),
+            '*/Sessions/Playing*' => Http::response([], 200),
+        ]);
+
+        $response = $this->actingAs($this->user)
+            ->withHeader('X-Profile-Id', $this->adultProfile->id)
+            ->getJson("/api/stream/{$this->movie->jellyfin_item_id}");
+
+        $response->assertStatus(200)
+            ->assertJsonPath('data.stream.recommended_mode', 'direct')
+            ->assertJsonPath('data.stream.can_direct_play', true)
+            ->assertJsonPath('data.stream.video_info.is_4k', true)
+            ->assertJsonPath('data.stream.video_info.resolution_label', '4K UHD')
+            ->assertJsonPath('data.stream.video_info.is_legacy_format', false);
+
+        $presetIds = collect($response->json('data.stream.quality_presets'))->pluck('id')->all();
+        $this->assertContains('original', $presetIds);
+        $this->assertContains('2160p', $presetIds);
+        $this->assertContains('compat', $presetIds);
+    }
+
+    public function test_show_endpoint_forces_compatible_hls_transcoding_for_avi_and_legacy_codecs(): void
+    {
+        Http::fake([
+            '*/Items/*/PlaybackInfo*' => Http::response([
+                'PlaySessionId' => 'session_avi_001',
+                'MediaSources' => [
+                    [
+                        'Id' => $this->movie->jellyfin_item_id,
+                        'Container' => 'avi',
+                        'Path' => '/media/movies/The Mask (1995)/The Mask (1995).avi',
+                        'SupportsDirectPlay' => false,
+                        'MediaStreams' => [
+                            [
+                                'Type' => 'Video',
+                                'Codec' => 'mpeg4',
+                                'Width' => 640,
+                                'Height' => 480,
+                                'IsInterlaced' => true,
+                                'Index' => 0,
+                            ],
+                            [
+                                'Type' => 'Audio',
+                                'Codec' => 'mp3',
+                                'Language' => 'es',
+                                'DisplayTitle' => 'Español MP3 2.0',
+                                'Index' => 1,
+                            ],
+                        ],
+                    ],
+                ],
+            ], 200),
+            '*/Sessions/Playing*' => Http::response([], 200),
+        ]);
+
+        $response = $this->actingAs($this->user)
+            ->withHeader('X-Profile-Id', $this->adultProfile->id)
+            ->getJson("/api/stream/{$this->movie->jellyfin_item_id}");
+
+        $response->assertStatus(200)
+            ->assertJsonPath('data.stream.recommended_mode', 'compat_hls')
+            ->assertJsonPath('data.stream.can_direct_play', false)
+            ->assertJsonPath('data.stream.video_info.is_legacy_format', true)
+            ->assertJsonPath('data.stream.container', 'avi');
+
+        $hlsUrl = (string) $response->json('data.stream.hls_manifest_url');
+        $this->assertStringContainsString('AllowVideoStreamCopy=false', $hlsUrl);
+        $this->assertStringContainsString('AllowAudioStreamCopy=false', $hlsUrl);
+        $this->assertStringContainsString('RequireAvc=true', $hlsUrl);
+        $this->assertStringContainsString('DeInterlace=true', $hlsUrl);
+    }
+
+    public function test_show_endpoint_resolves_series_item_to_first_playable_episode(): void
+    {
+        $series = MediaCatalog::create([
+            'jellyfin_item_id' => '99887766554433221100aabbccddeeff',
+            'title' => 'The Mask The Animated Series',
+            'year' => 1995,
+            'type' => 'Series',
+            'is_adult' => false,
+            'genres' => ['Animación'],
+            'metadata' => [],
+            'synced_at' => now(),
+        ]);
+
+        $episodeOneId = '11223344556677889900aabbccddeeff';
+
+        Http::fake([
+            '*/Shows/*/Episodes*' => Http::response([
+                'Items' => [
+                    [
+                        'Id' => $episodeOneId,
+                        'Name' => 'The Terrible Twos',
+                        'ParentIndexNumber' => 1,
+                        'IndexNumber' => 1,
+                        'Overview' => 'Episodio piloto.',
+                    ],
+                ],
+            ], 200),
+            "*/Items/{$episodeOneId}/PlaybackInfo*" => Http::response([
+                'PlaySessionId' => 'session_ep1',
+                'MediaSources' => [
+                    [
+                        'Id' => $episodeOneId,
+                        'Container' => 'avi',
+                        'MediaStreams' => [
+                            ['Type' => 'Video', 'Codec' => 'mpeg4', 'Width' => 640, 'Height' => 480, 'Index' => 0],
+                            ['Type' => 'Audio', 'Codec' => 'mp3', 'Language' => 'es', 'DisplayTitle' => 'Español', 'Index' => 1],
+                        ],
+                    ],
+                ],
+            ], 200),
+            '*/Sessions/Playing*' => Http::response([], 200),
+        ]);
+
+        $response = $this->actingAs($this->user)
+            ->withHeader('X-Profile-Id', $this->adultProfile->id)
+            ->getJson("/api/stream/{$series->jellyfin_item_id}");
+
+        $response->assertStatus(200)
+            ->assertJsonPath('data.playable_item_id', $episodeOneId)
+            ->assertJsonPath('data.active_episode.title', 'The Terrible Twos')
+            ->assertJsonPath('data.stream.recommended_mode', 'compat_hls');
+
+        $this->assertStringContainsString("/Videos/{$episodeOneId}/master.m3u8", (string) $response->json('data.stream.hls_manifest_url'));
+    }
 }

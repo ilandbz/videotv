@@ -28,4 +28,13 @@ return [
     'timeout' => (int) env('JELLYFIN_TIMEOUT', 15),
     'retries' => (int) env('JELLYFIN_RETRIES', 3),
     'retry_sleep' => (int) env('JELLYFIN_RETRY_SLEEP', 200), // ms
+
+    /*
+    |--------------------------------------------------------------------------
+    | Streaming & Quality Settings (4K / HD / Legacy Compatibility)
+    |--------------------------------------------------------------------------
+    */
+    'max_streaming_bitrate' => (int) env('JELLYFIN_MAX_STREAMING_BITRATE', 80000000),
+    'default_hls_bitrate' => (int) env('JELLYFIN_DEFAULT_HLS_BITRATE', 20000000),
+    'compat_hls_bitrate' => (int) env('JELLYFIN_COMPAT_HLS_BITRATE', 12000000),
 ];

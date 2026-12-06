@@ -5,7 +5,7 @@
         @mousemove="onUserActivity"
         @click="onUserActivity"
     >
-        <!-- Elemento de Video HTML5 controlado por HLS.js -->
+        <!-- Elemento de Video HTML5 controlado por Direct Play o HLS.js -->
         <video
             ref="videoRef"
             class="videotv-video-element"
@@ -13,24 +13,65 @@
             crossorigin="anonymous"
             @timeupdate="onTimeUpdate"
             @loadedmetadata="onLoadedMetadata"
-            @play="isPlaying = true"
+            @play="onVideoPlay"
             @pause="onVideoPause"
             @ended="onVideoEnded"
             @waiting="isBuffering = true"
-            @playing="isBuffering = false"
-            @canplay="isBuffering = false"
+            @playing="onVideoPlaying"
+            @canplay="onVideoCanPlay"
+            @error="onVideoElementError"
             @click.stop="togglePlay"
-        ></video>
+        >
+            <track
+                v-for="(sub, idx) in externalSubtitleTracks"
+                :key="'track-' + sub.index + '-' + idx"
+                kind="subtitles"
+                :label="sub.display_title"
+                :srclang="sub.language || 'es'"
+                :src="sub.delivery_url"
+            />
+        </video>
 
         <!-- Spinner de Buffering / Carga -->
         <div
-            v-if="loading || isBuffering"
+            v-if="(loading || isBuffering) && !playbackError"
             class="position-absolute top-50 start-50 translate-middle text-center"
             style="z-index: 2020; pointer-events: none;"
         >
             <div class="spinner-border text-videotv-red" style="width: 3.5rem; height: 3.5rem;" role="status"></div>
             <div class="small text-white mt-2 fw-semibold bg-dark bg-opacity-75 px-3 py-1 rounded-pill">
-                {{ loading ? 'Negociando PlaybackInfo con Jellyfin...' : 'Cargando stream HLS...' }}
+                {{ bufferingMessage }}
+            </div>
+        </div>
+
+        <!-- Overlay de recuperación si todos los modos fallan -->
+        <div
+            v-if="playbackError"
+            class="position-absolute top-50 start-50 translate-middle text-center bg-dark bg-opacity-95 border border-secondary border-opacity-50 rounded-4 p-4 shadow-lg"
+            style="z-index: 2030; max-width: 440px; width: 90%;"
+            @click.stop
+        >
+            <i class="fa-solid fa-triangle-exclamation text-warning display-5 mb-3 d-block"></i>
+            <h5 class="fw-bold text-white mb-2">No se pudo decodificar este video</h5>
+            <p class="small text-secondary mb-3">
+                {{ playbackError }}
+            </p>
+            <div class="d-flex justify-content-center gap-2 flex-wrap">
+                <button
+                    type="button"
+                    class="btn btn-sm btn-videotv-red px-3"
+                    @click="forceCompatibilityMode"
+                >
+                    <i class="fa-solid fa-wand-magic-sparkles me-1"></i>
+                    Forzar Modo Compatibilidad (H.264)
+                </button>
+                <button
+                    type="button"
+                    class="btn btn-sm btn-outline-light px-3"
+                    @click="exitPlayer"
+                >
+                    Volver al catálogo
+                </button>
             </div>
         </div>
 
@@ -47,22 +88,82 @@
             <span class="fw-bold">{{ seekFeedback }}</span>
         </div>
 
-        <!-- Subtítulo activo en pantalla (Overlay CC cuando hay pista de subtítulo seleccionada) -->
+        <!-- Popover Selector de Calidad y Modo de Reproducción (4K / Direct Play / Compatibilidad) -->
         <div
-            v-if="selectedSubtitleIndex !== -1 && isPlaying"
-            class="position-absolute start-50 translate-middle-x text-center px-3 py-1 rounded"
-            style="
-                bottom: 115px;
-                z-index: 2015;
-                background-color: rgba(0, 0, 0, 0.72);
-                color: #ffffff;
-                font-size: 1.15rem;
-                text-shadow: 0 2px 4px #000;
-                pointer-events: none;
-            "
+            v-if="showQualityPopover"
+            class="tracks-menu-popover"
+            style="width: 380px;"
+            @click.stop
         >
-            <i class="fa-solid fa-closed-captioning text-secondary me-2 small"></i>
-            <span>[{{ activeSubtitleLabel }}] Reproduciendo flujo multimedia HLS adaptativo en VideoTV</span>
+            <div class="d-flex justify-content-between align-items-center pb-2 mb-3 border-bottom border-secondary border-opacity-25">
+                <h6 class="fw-bold mb-0 text-white">
+                    <i class="fa-solid fa-gauge-high text-videotv-red me-2"></i>
+                    Calidad y Compatibilidad
+                </h6>
+                <button type="button" class="btn-close btn-close-white btn-sm" @click="showQualityPopover = false"></button>
+            </div>
+
+            <div v-if="videoInfoSummary" class="small text-secondary mb-3 px-2 py-2 rounded bg-black bg-opacity-50 border border-secondary border-opacity-25">
+                <i class="fa-solid fa-circle-info text-info me-1"></i>
+                Archivo fuente: <strong class="text-white">{{ videoInfoSummary }}</strong>
+            </div>
+
+            <div class="d-flex flex-column gap-1">
+                <div
+                    v-for="preset in qualityPresets"
+                    :key="preset.id"
+                    class="track-option-item"
+                    :class="{ active: activePresetId === preset.id }"
+                    @click="selectQualityPreset(preset)"
+                >
+                    <div class="d-flex align-items-center gap-2 overflow-hidden">
+                        <span class="text-truncate">{{ preset.label }}</span>
+                    </div>
+                    <div class="d-flex align-items-center gap-2 flex-shrink-0 ms-2">
+                        <span class="badge bg-dark border border-secondary" style="font-size: 0.65rem;">
+                            {{ preset.badge }}
+                        </span>
+                        <i v-if="activePresetId === preset.id" class="fa-solid fa-check text-videotv-red"></i>
+                    </div>
+                </div>
+            </div>
+        </div>
+
+        <!-- Popover Selector de Episodios (cuando el contenido es una Serie con episodios) -->
+        <div
+            v-if="showEpisodesPopover && episodes.length > 0"
+            class="tracks-menu-popover"
+            style="width: 420px; max-height: 65vh; overflow-y: auto;"
+            @click.stop
+        >
+            <div class="d-flex justify-content-between align-items-center pb-2 mb-3 border-bottom border-secondary border-opacity-25">
+                <h6 class="fw-bold mb-0 text-white">
+                    <i class="fa-solid fa-list-ol text-videotv-red me-2"></i>
+                    Episodios ({{ episodes.length }})
+                </h6>
+                <button type="button" class="btn-close btn-close-white btn-sm" @click="showEpisodesPopover = false"></button>
+            </div>
+
+            <div class="d-flex flex-column gap-1">
+                <div
+                    v-for="ep in episodes"
+                    :key="ep.jellyfin_item_id"
+                    class="track-option-item"
+                    :class="{ active: activeEpisode?.jellyfin_item_id === ep.jellyfin_item_id }"
+                    @click="selectSeriesEpisode(ep)"
+                >
+                    <div class="overflow-hidden">
+                        <div class="text-truncate">
+                            <span class="text-secondary me-2">T{{ ep.season }}·E{{ ep.episode }}</span>
+                            <span>{{ ep.title }}</span>
+                        </div>
+                    </div>
+                    <i
+                        v-if="activeEpisode?.jellyfin_item_id === ep.jellyfin_item_id"
+                        class="fa-solid fa-play text-videotv-red ms-2"
+                    ></i>
+                </div>
+            </div>
         </div>
 
         <!-- Popover Selector de Pistas de Audio y Subtítulos desde Jellyfin -->
@@ -85,9 +186,12 @@
                     <div class="small fw-bold text-secondary text-uppercase mb-2" style="font-size: 0.72rem;">
                         <i class="fa-solid fa-volume-high me-1"></i> Audio
                     </div>
+                    <div v-if="audioTracks.length === 0" class="small text-secondary px-2 py-1">
+                        Pista original del archivo
+                    </div>
                     <div
                         v-for="(track, idx) in audioTracks"
-                        :key="'audio-' + idx"
+                        :key="'audio-' + track.index + '-' + idx"
                         class="track-option-item"
                         :class="{ active: selectedAudioIndex === idx }"
                         @click="selectAudioTrack(idx, track)"
@@ -114,7 +218,7 @@
 
                     <div
                         v-for="(sub, idx) in subtitleTracks"
-                        :key="'sub-' + idx"
+                        :key="'sub-' + sub.index + '-' + idx"
                         class="track-option-item"
                         :class="{ active: selectedSubtitleIndex === idx }"
                         @click="selectSubtitleTrack(idx, sub)"
@@ -150,10 +254,10 @@
         <!-- Overlay de Controles Personalizados -->
         <div
             class="player-controls-overlay"
-            :class="{ 'hidden-controls': !controlsVisible && isPlaying && !showTracksPopover }"
+            :class="{ 'hidden-controls': !controlsVisible && isPlaying && !anyPopoverOpen }"
         >
             <!-- Barra Superior -->
-            <div class="d-flex align-items-center justify-content-between">
+            <div class="d-flex align-items-center justify-content-between flex-wrap gap-2">
                 <div class="d-flex align-items-center gap-3">
                     <button
                         type="button"
@@ -166,22 +270,34 @@
                     </button>
 
                     <div v-if="media">
-                        <h4 class="fw-bold mb-0 text-white d-flex align-items-center gap-2">
+                        <h4 class="fw-bold mb-0 text-white d-flex align-items-center gap-2 flex-wrap">
                             <span>{{ media.title }}</span>
-                            <span v-if="media.rating" class="badge bg-dark border border-secondary fs-6" style="font-size: 0.7rem !important;">
+                            <span
+                                v-if="activeEpisode"
+                                class="badge bg-secondary bg-opacity-50 fs-6"
+                                style="font-size: 0.75rem !important;"
+                            >
+                                T{{ activeEpisode.season }}·E{{ activeEpisode.episode }} · {{ activeEpisode.title }}
+                            </span>
+                            <span
+                                v-if="media.rating"
+                                class="badge bg-dark border border-secondary fs-6"
+                                style="font-size: 0.7rem !important;"
+                            >
                                 {{ media.rating }}
                             </span>
                         </h4>
                         <div class="small text-secondary" style="font-size: 0.78rem;">
                             Audio: {{ activeAudioLabel }} · Subtítulos: {{ activeSubtitleLabel }}
+                            <span v-if="actualResolutionLabel"> · Salida: {{ actualResolutionLabel }}</span>
                         </div>
                     </div>
                 </div>
 
-                <!-- Indicador de Telemetría HLS y Sincronización cada 15s -->
+                <!-- Indicador de Telemetría y Modo Activo -->
                 <div class="d-flex align-items-center gap-2">
                     <span
-                        class="badge bg-dark bg-opacity-75 border border-secondary border-opacity-50 text-light px-3 py-2"
+                        class="badge bg-dark bg-opacity-75 border border-secondary border-opacity-50 text-light px-3 py-2 d-none d-md-inline-flex align-items-center"
                         title="Reporte automático de progreso cada 15 segundos a POST /api/progress"
                     >
                         <i
@@ -191,7 +307,13 @@
                         ></i>
                         {{ lastSyncLabel }}
                     </span>
-                    <span class="badge bg-danger px-2 py-2">HLS.js</span>
+                    <span
+                        class="badge px-2 py-2"
+                        :class="activeModeBadgeClass"
+                        :title="videoInfoSummary || 'Modo de reproducción activo'"
+                    >
+                        {{ activeModeBadge }}
+                    </span>
                 </div>
             </div>
 
@@ -222,7 +344,6 @@
                 <div class="d-flex align-items-center justify-content-between flex-wrap gap-2">
                     <!-- Controles Izquierda: Play/Pause, -10s, +10s, Volumen -->
                     <div class="d-flex align-items-center gap-2">
-                        <!-- Play / Pause -->
                         <button
                             type="button"
                             class="player-ctrl-btn"
@@ -232,7 +353,6 @@
                             <i class="fa-solid" :class="isPlaying ? 'fa-pause' : 'fa-play'"></i>
                         </button>
 
-                        <!-- Retroceder 10 segundos (-10s) -->
                         <button
                             type="button"
                             class="player-ctrl-btn d-flex align-items-center gap-1"
@@ -243,7 +363,6 @@
                             <span class="small fw-bold" style="font-size: 0.78rem;">-10s</span>
                         </button>
 
-                        <!-- Adelantar 10 segundos (+10s) -->
                         <button
                             type="button"
                             class="player-ctrl-btn d-flex align-items-center gap-1"
@@ -254,7 +373,6 @@
                             <span class="small fw-bold" style="font-size: 0.78rem;">+10s</span>
                         </button>
 
-                        <!-- Volumen -->
                         <div class="d-flex align-items-center gap-2 ms-2">
                             <button
                                 type="button"
@@ -280,35 +398,56 @@
                         </div>
                     </div>
 
-                    <!-- Controles Derecha: Audio/Subtítulos, Siguiente Episodio, Pantalla Completa -->
+                    <!-- Controles Derecha: Episodios, Calidad, Audio/Subtítulos, Siguiente, Pantalla Completa -->
                     <div class="d-flex align-items-center gap-2">
-                        <!-- Selector de Pista de Audio y Subtítulos desde Jellyfin -->
+                        <button
+                            v-if="episodes.length > 1"
+                            type="button"
+                            class="player-ctrl-btn d-flex align-items-center gap-2"
+                            :class="{ 'text-videotv-red': showEpisodesPopover }"
+                            title="Episodios"
+                            @click="togglePopover('episodes')"
+                        >
+                            <i class="fa-solid fa-list-ol"></i>
+                            <span class="small fw-semibold d-none d-lg-inline">Episodios</span>
+                        </button>
+
+                        <button
+                            v-if="qualityPresets.length > 0"
+                            type="button"
+                            class="player-ctrl-btn d-flex align-items-center gap-2"
+                            :class="{ 'text-videotv-red': showQualityPopover }"
+                            title="Calidad y Compatibilidad"
+                            @click="togglePopover('quality')"
+                        >
+                            <i class="fa-solid fa-gauge-high"></i>
+                            <span class="small fw-semibold d-none d-md-inline">Calidad</span>
+                        </button>
+
                         <button
                             type="button"
                             class="player-ctrl-btn d-flex align-items-center gap-2"
                             :class="{ 'text-videotv-red': showTracksPopover }"
                             title="Audio y Subtítulos"
-                            @click="showTracksPopover = !showTracksPopover"
+                            @click="togglePopover('tracks')"
                         >
                             <i class="fa-solid fa-closed-captioning"></i>
                             <span class="small fw-semibold d-none d-md-inline">Audio y Subtítulos</span>
                         </button>
 
-                        <!-- Botón 'Siguiente episodio' -->
                         <button
                             v-if="nextEpisode"
                             type="button"
                             class="player-ctrl-btn d-flex align-items-center gap-2"
-                            title="Siguiente episodio"
+                            title="Siguiente contenido"
                             @mouseenter="showNextEpisodePreview = true"
                             @mouseleave="showNextEpisodePreview = false"
                             @click="goToNextEpisode"
                         >
                             <i class="fa-solid fa-forward-step"></i>
-                            <span class="small fw-semibold d-none d-sm-inline">Siguiente episodio</span>
+                            <span class="small fw-semibold d-none d-sm-inline">Siguiente</span>
                         </button>
 
-                        <!-- Botón Pantalla Completa -->
                         <button
                             type="button"
                             class="player-ctrl-btn"
@@ -325,7 +464,7 @@
 </template>
 
 <script setup>
-import { ref, computed, watch, onMounted, onBeforeUnmount } from 'vue';
+import { ref, computed, watch, onMounted, onBeforeUnmount, nextTick } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import Hls from 'hls.js';
 import { useAuthStore } from '@/stores/authStore';
@@ -350,16 +489,27 @@ const duration = ref(0);
 const isFullscreen = ref(false);
 const controlsVisible = ref(true);
 const showTracksPopover = ref(false);
+const showQualityPopover = ref(false);
+const showEpisodesPopover = ref(false);
 const showNextEpisodePreview = ref(false);
 const seekFeedback = ref(null);
+const playbackError = ref(null);
 
 const media = ref(null);
 const playSessionId = ref(null);
 const audioTracks = ref([]);
 const subtitleTracks = ref([]);
 const selectedAudioIndex = ref(0);
-const selectedSubtitleIndex = ref(0);
+const selectedSubtitleIndex = ref(-1);
 const nextEpisode = ref(null);
+const episodes = ref([]);
+const activeEpisode = ref(null);
+
+const videoInfo = ref(null);
+const qualityPresets = ref([]);
+const activePresetId = ref('');
+const activePlaybackMode = ref('hls');
+const actualResolutionLabel = ref('');
 
 const syncingProgress = ref(false);
 const lastSyncLabel = ref('Sincronización activa (cada 15s)');
@@ -368,17 +518,91 @@ let hlsInstance = null;
 let progressIntervalId = null;
 let controlsTimeoutId = null;
 let seekFeedbackTimeoutId = null;
+let blackScreenWatchdogId = null;
+let playbackQueue = [];
+let playbackQueueIndex = 0;
+let pendingResumeSeconds = 0;
+
+const anyPopoverOpen = computed(
+    () => showTracksPopover.value || showQualityPopover.value || showEpisodesPopover.value
+);
+
+const externalSubtitleTracks = computed(() =>
+    subtitleTracks.value.filter((sub) => Boolean(sub.delivery_url))
+);
 
 const activeAudioLabel = computed(() => {
     const track = audioTracks.value[selectedAudioIndex.value];
-    return track ? track.display_title : 'Español Latino';
+    return track ? track.display_title : 'Original';
 });
 
 const activeSubtitleLabel = computed(() => {
     if (selectedSubtitleIndex.value === -1) return 'Desactivados';
     const sub = subtitleTracks.value[selectedSubtitleIndex.value];
-    return sub ? sub.display_title : 'Español';
+    return sub ? sub.display_title : 'Desactivados';
 });
+
+const videoInfoSummary = computed(() => {
+    if (!videoInfo.value) return '';
+    const parts = [];
+    if (videoInfo.value.resolution_label && videoInfo.value.resolution_label !== 'Auto') {
+        parts.push(videoInfo.value.resolution_label);
+    }
+    if (videoInfo.value.container) {
+        parts.push(videoInfo.value.container.toUpperCase());
+    }
+    if (videoInfo.value.video_codec) {
+        parts.push(videoInfo.value.video_codec.toUpperCase());
+    }
+    if (videoInfo.value.audio_codec) {
+        parts.push(videoInfo.value.audio_codec.toUpperCase());
+    }
+    if (videoInfo.value.bitrate_mbps) {
+        parts.push(`${videoInfo.value.bitrate_mbps} Mbps`);
+    }
+    return parts.join(' · ');
+});
+
+const activeModeBadge = computed(() => {
+    const preset = qualityPresets.value.find((p) => p.id === activePresetId.value);
+    if (preset?.badge) return preset.badge;
+    if (activePlaybackMode.value === 'direct') return 'DIRECT PLAY';
+    if (activePlaybackMode.value === 'compat_hls') return 'COMPAT H.264';
+    return 'HLS.js';
+});
+
+const activeModeBadgeClass = computed(() => {
+    if (activePlaybackMode.value === 'direct') return 'bg-success';
+    if (activePlaybackMode.value === 'compat_hls') return 'bg-warning text-dark fw-bold';
+    return 'bg-danger';
+});
+
+const bufferingMessage = computed(() => {
+    if (loading.value) return 'Negociando reproducción con Jellyfin...';
+    if (activePlaybackMode.value === 'compat_hls') {
+        return 'Transcodificando video a H.264 compatible (AVI / formato antiguo)...';
+    }
+    if (activePlaybackMode.value === 'direct') {
+        return 'Cargando stream Direct Play en calidad original...';
+    }
+    return 'Cargando stream HLS de alta definición...';
+});
+
+function detectBrowserHevcSupport() {
+    if (typeof document === 'undefined') return false;
+    const probe = document.createElement('video');
+    if (!probe?.canPlayType) return false;
+    return (
+        probe.canPlayType('video/mp4; codecs="hvc1.1.6.L120.90"') === 'probably' ||
+        probe.canPlayType('video/mp4; codecs="hev1.1.6.L120.90"') === 'probably'
+    );
+}
+
+function togglePopover(target) {
+    showTracksPopover.value = target === 'tracks' ? !showTracksPopover.value : false;
+    showQualityPopover.value = target === 'quality' ? !showQualityPopover.value : false;
+    showEpisodesPopover.value = target === 'episodes' ? !showEpisodesPopover.value : false;
+}
 
 function formatTime(sec) {
     if (!sec || isNaN(sec)) return '00:00';
@@ -395,14 +619,96 @@ function onUserActivity() {
     controlsVisible.value = true;
     if (controlsTimeoutId) clearTimeout(controlsTimeoutId);
     controlsTimeoutId = setTimeout(() => {
-        if (isPlaying.value && !showTracksPopover.value) {
+        if (isPlaying.value && !anyPopoverOpen.value) {
             controlsVisible.value = false;
         }
     }, 3500);
 }
 
-async function initializePlayer(itemId) {
+function buildPlaybackQueue(stream) {
+    const queue = [];
+    const seen = new Set();
+
+    const pushCandidate = (candidate) => {
+        if (!candidate?.url || seen.has(candidate.url)) return;
+        seen.add(candidate.url);
+        queue.push(candidate);
+    };
+
+    const recommended = stream?.recommended_mode || 'hls';
+
+    if (recommended === 'direct' && stream?.direct_stream_url) {
+        pushCandidate({
+            presetId: 'original',
+            mode: 'direct',
+            url: stream.direct_stream_url,
+            label: 'Direct Play Original',
+        });
+        pushCandidate({
+            presetId: videoInfo.value?.is_4k ? '2160p' : '1080p',
+            mode: 'hls',
+            url: stream.hls_manifest_url,
+            label: 'HLS Alta Calidad',
+        });
+        pushCandidate({
+            presetId: 'compat',
+            mode: 'compat_hls',
+            url: stream.compat_hls_url,
+            label: 'Compatibilidad Universal H.264',
+        });
+    } else if (recommended === 'compat_hls') {
+        pushCandidate({
+            presetId: 'compat',
+            mode: 'compat_hls',
+            url: stream?.compat_hls_url || stream?.hls_manifest_url,
+            label: 'Compatibilidad Universal H.264',
+        });
+        pushCandidate({
+            presetId: '1080p',
+            mode: 'hls',
+            url: stream?.hls_manifest_url,
+            label: 'HLS Estándar',
+        });
+    } else {
+        pushCandidate({
+            presetId: videoInfo.value?.is_4k ? '2160p' : '1080p',
+            mode: 'hls',
+            url: stream?.hls_manifest_url,
+            label: 'HLS Alta Calidad',
+        });
+        pushCandidate({
+            presetId: 'compat',
+            mode: 'compat_hls',
+            url: stream?.compat_hls_url,
+            label: 'Compatibilidad Universal H.264',
+        });
+        if (stream?.can_direct_play && stream?.direct_stream_url) {
+            pushCandidate({
+                presetId: 'original',
+                mode: 'direct',
+                url: stream.direct_stream_url,
+                label: 'Direct Play',
+            });
+        }
+    }
+
+    if (stream?.fallback_hls_url) {
+        pushCandidate({
+            presetId: 'demo',
+            mode: 'hls',
+            url: stream.fallback_hls_url,
+            label: 'Stream de respaldo',
+        });
+    }
+
+    return queue;
+}
+
+async function initializePlayer(itemId, options = {}) {
     loading.value = true;
+    playbackError.value = null;
+    actualResolutionLabel.value = '';
+    clearBlackScreenWatchdog();
     destroyHls();
 
     try {
@@ -411,50 +717,72 @@ async function initializePlayer(itemId) {
             authStore.selectProfile(authStore.profiles[0]);
         }
 
-        const details = await catalogStore.fetchStreamDetails(itemId);
+        const queryParams = {
+            supports_hevc: detectBrowserHevcSupport() ? 1 : 0,
+        };
+        if (options.episodeId) {
+            queryParams.episode_id = options.episodeId;
+        }
+        if (options.audioStreamIndex !== undefined && options.audioStreamIndex !== null) {
+            queryParams.audio_stream_index = options.audioStreamIndex;
+        }
+
+        const details = await catalogStore.fetchStreamDetails(itemId, queryParams);
         media.value = details.media;
         playSessionId.value = details.stream?.play_session_id || null;
-        audioTracks.value = details.stream?.audio_tracks?.length
-            ? details.stream.audio_tracks
-            : [
-                  { index: 1, display_title: 'Español Latino (Dolby 5.1)', language: 'es', codec: 'eac3' },
-                  { index: 2, display_title: 'English Original (2.0)', language: 'en', codec: 'aac' },
-              ];
-        subtitleTracks.value = details.stream?.subtitle_tracks?.length
-            ? details.stream.subtitle_tracks
-            : [
-                  { index: 10, display_title: 'Español (Latinoamérica)', language: 'es', codec: 'vtt' },
-                  { index: 11, display_title: 'English [CC]', language: 'en', codec: 'vtt' },
-              ];
+        videoInfo.value = details.stream?.video_info || null;
+        qualityPresets.value = details.stream?.quality_presets || [];
+        episodes.value = details.episodes || [];
+        activeEpisode.value = details.active_episode || null;
+        audioTracks.value = details.stream?.audio_tracks || [];
+        subtitleTracks.value = details.stream?.subtitle_tracks || [];
         nextEpisode.value = details.next_episode || null;
 
-        // Seleccionar idioma preferido del perfil activo
-        const prefAudio = authStore.activeProfile?.preferences?.audio_language || 'es';
-        const foundAudioIdx = audioTracks.value.findIndex((t) =>
-            t.language?.toLowerCase().startsWith(prefAudio)
-        );
-        selectedAudioIndex.value = foundAudioIdx !== -1 ? foundAudioIdx : 0;
+        // Seleccionar pista de audio preferida
+        if (options.audioStreamIndex !== undefined && options.audioStreamIndex !== null) {
+            const explicitIdx = audioTracks.value.findIndex((t) => t.index === options.audioStreamIndex);
+            selectedAudioIndex.value = explicitIdx !== -1 ? explicitIdx : 0;
+        } else {
+            const prefAudio = authStore.activeProfile?.preferences?.audio_language || 'es';
+            const foundAudioIdx = audioTracks.value.findIndex((t) =>
+                t.language?.toLowerCase().startsWith(prefAudio)
+            );
+            selectedAudioIndex.value = foundAudioIdx !== -1 ? foundAudioIdx : 0;
+        }
 
-        const prefSub = authStore.activeProfile?.preferences?.subtitle_language || 'es';
-        if (prefSub === 'none') {
+        // Seleccionar subtítulos reales si existen
+        const prefSub = authStore.activeProfile?.preferences?.subtitle_language || 'none';
+        if (prefSub === 'none' || subtitleTracks.value.length === 0) {
             selectedSubtitleIndex.value = -1;
         } else {
             const foundSubIdx = subtitleTracks.value.findIndex((t) =>
                 t.language?.toLowerCase().startsWith(prefSub)
             );
-            selectedSubtitleIndex.value = foundSubIdx !== -1 ? foundSubIdx : 0;
+            selectedSubtitleIndex.value = foundSubIdx !== -1 ? foundSubIdx : -1;
         }
 
-        const primaryManifestUrl = details.stream?.hls_manifest_url;
-        const directStreamUrl = details.stream?.direct_stream_url || null;
-        const fallbackManifestUrl = details.stream?.fallback_hls_url || null;
         const resumeSeconds =
-            details.progress && !details.progress.completed
-                ? details.progress.position_seconds
-                : 0;
+            options.resumeAt !== undefined
+                ? options.resumeAt
+                : details.progress && !details.progress.completed
+                    ? details.progress.position_seconds
+                    : 0;
 
-        attachHlsStream(primaryManifestUrl, directStreamUrl, fallbackManifestUrl, resumeSeconds);
+        playbackQueue = buildPlaybackQueue(details.stream);
+        playbackQueueIndex = 0;
+        pendingResumeSeconds = resumeSeconds;
+
+        await nextTick();
+        applyTextTrackSelection();
+
+        if (playbackQueue.length === 0) {
+            playbackError.value = 'Jellyfin no devolvió ninguna fuente reproducible para este título.';
+            return;
+        }
+
+        startCandidate(playbackQueue[0], resumeSeconds);
     } catch {
+        playbackError.value = 'No se pudo negociar el stream con el servidor Jellyfin.';
         Toast.fire({
             icon: 'error',
             title: 'No se pudo cargar el stream solicitado',
@@ -464,16 +792,72 @@ async function initializePlayer(itemId) {
     }
 }
 
+function startCandidate(candidate, resumeSeconds = 0) {
+    const video = videoRef.value;
+    if (!video || !candidate?.url) return;
+
+    clearBlackScreenWatchdog();
+    destroyHls();
+    playbackError.value = null;
+    isBuffering.value = true;
+    activePlaybackMode.value = candidate.mode;
+    activePresetId.value = candidate.presetId || '';
+    pendingResumeSeconds = resumeSeconds;
+
+    if (candidate.mode === 'direct') {
+        playDirectSource(video, candidate.url, resumeSeconds);
+        return;
+    }
+
+    attachHlsSource(video, candidate.url, resumeSeconds);
+}
+
+function advancePlaybackFallback(reason) {
+    const nextIndex = playbackQueueIndex + 1;
+    if (nextIndex < playbackQueue.length) {
+        const resumeAt = Math.max(pendingResumeSeconds, currentTime.value || 0);
+        playbackQueueIndex = nextIndex;
+        const nextCandidate = playbackQueue[nextIndex];
+
+        if (nextCandidate.mode === 'compat_hls') {
+            Toast.fire({
+                icon: 'info',
+                title: 'Activando modo compatibilidad H.264 para este video...',
+            });
+        }
+
+        startCandidate(nextCandidate, resumeAt);
+        return true;
+    }
+
+    isBuffering.value = false;
+    isPlaying.value = false;
+    playbackError.value =
+        reason ||
+        'El navegador no pudo decodificar el archivo original y la transcodificación HLS no respondió.';
+    return false;
+}
+
 function playDirectSource(video, url, resumeSeconds = 0) {
     destroyHls();
     video.src = url;
     video.load();
+
     video.addEventListener(
         'loadedmetadata',
         () => {
+            // Detectar pantalla negra por códec de video no soportado (audio sin imagen)
+            if (video.videoWidth === 0 || video.videoHeight === 0) {
+                advancePlaybackFallback('El navegador no soporta el códec de video en Direct Play.');
+                return;
+            }
+
+            updateActualResolution(video);
+
             if (resumeSeconds > 0) {
                 video.currentTime = resumeSeconds;
             }
+            applyTextTrackSelection();
             video.play().catch(() => {
                 isPlaying.value = false;
             });
@@ -482,16 +866,19 @@ function playDirectSource(video, url, resumeSeconds = 0) {
     );
 }
 
-function attachHlsStream(manifestUrl, directStreamUrl = null, fallbackUrl = null, resumeSeconds = 0) {
-    const video = videoRef.value;
-    if (!video) return;
-
-    let usingFallback = false;
-
-    if (Hls.isSupported() && manifestUrl) {
+function attachHlsSource(video, manifestUrl, resumeSeconds = 0) {
+    if (Hls.isSupported()) {
         hlsInstance = new Hls({
             enableWorker: true,
             lowLatencyMode: false,
+            maxBufferLength: 30,
+            maxMaxBufferLength: 60,
+            manifestLoadingTimeOut: 25000,
+            manifestLoadingMaxRetry: 3,
+            levelLoadingTimeOut: 25000,
+            fragLoadingTimeOut: 30000,
+            fragLoadingMaxRetry: 4,
+            startLevel: -1,
         });
 
         hlsInstance.loadSource(manifestUrl);
@@ -505,37 +892,124 @@ function attachHlsStream(manifestUrl, directStreamUrl = null, fallbackUrl = null
                     title: `Reanudando desde ${formatTime(resumeSeconds)}`,
                 });
             }
+            applyTextTrackSelection();
             video.play().catch(() => {
                 isPlaying.value = false;
             });
+            scheduleBlackScreenCheck();
         });
 
         hlsInstance.on(Hls.Events.ERROR, (_event, data) => {
             if (!data.fatal) return;
 
-            if (!usingFallback && directStreamUrl) {
-                usingFallback = true;
-                playDirectSource(video, directStreamUrl, resumeSeconds);
-                return;
+            if (data.type === Hls.ErrorTypes.MEDIA_ERROR) {
+                // Un intento rápido de recuperación de media antes de saltar de modo
+                if (!hlsInstance.__recoveredMediaOnce) {
+                    hlsInstance.__recoveredMediaOnce = true;
+                    hlsInstance.recoverMediaError();
+                    return;
+                }
             }
 
-            if (!usingFallback && fallbackUrl) {
-                usingFallback = true;
-                hlsInstance.loadSource(fallbackUrl);
-                hlsInstance.startLoad();
-                return;
-            }
-
-            Toast.fire({
-                icon: 'error',
-                title: 'No se pudo reproducir el video desde Jellyfin',
-            });
+            advancePlaybackFallback(`Error HLS (${data.details || data.type}).`);
         });
-    } else if (video.canPlayType('application/vnd.apple.mpegurl') && manifestUrl) {
+    } else if (video.canPlayType('application/vnd.apple.mpegurl')) {
         playDirectSource(video, manifestUrl, resumeSeconds);
-    } else if (directStreamUrl) {
-        playDirectSource(video, directStreamUrl, resumeSeconds);
+    } else {
+        advancePlaybackFallback('Este navegador no soporta HLS.');
     }
+}
+
+function scheduleBlackScreenCheck() {
+    clearBlackScreenWatchdog();
+    blackScreenWatchdogId = setTimeout(() => {
+        const video = videoRef.value;
+        if (!video) return;
+        if (video.readyState >= 2 && video.videoWidth === 0 && activePlaybackMode.value !== 'compat_hls') {
+            advancePlaybackFallback('Sin señal de video decodificada (pantalla negra detectada).');
+        }
+    }, 3500);
+}
+
+function clearBlackScreenWatchdog() {
+    if (blackScreenWatchdogId) {
+        clearTimeout(blackScreenWatchdogId);
+        blackScreenWatchdogId = null;
+    }
+}
+
+function updateActualResolution(video) {
+    if (!video || !video.videoHeight) return;
+    const h = video.videoHeight;
+    if (h >= 1800) {
+        actualResolutionLabel.value = `4K (${video.videoWidth}×${h})`;
+    } else if (h >= 1000) {
+        actualResolutionLabel.value = `1080p (${video.videoWidth}×${h})`;
+    } else if (h >= 680) {
+        actualResolutionLabel.value = `720p (${video.videoWidth}×${h})`;
+    } else {
+        actualResolutionLabel.value = `${h}p (${video.videoWidth}×${h})`;
+    }
+}
+
+function onVideoElementError() {
+    // Evitar reaccionar si se destruyó la fuente al salir
+    const video = videoRef.value;
+    if (!video || !video.getAttribute('src')) return;
+    if (activePlaybackMode.value === 'direct') {
+        advancePlaybackFallback('El navegador no pudo reproducir el archivo directo.');
+    }
+}
+
+function selectQualityPreset(preset) {
+    const resumeAt = currentTime.value || 0;
+    showQualityPopover.value = false;
+
+    const compatPreset = qualityPresets.value.find((p) => p.id === 'compat');
+    playbackQueue = [
+        {
+            presetId: preset.id,
+            mode: preset.mode,
+            url: preset.url,
+            label: preset.label,
+        },
+        ...(compatPreset && compatPreset.id !== preset.id
+            ? [
+                  {
+                      presetId: compatPreset.id,
+                      mode: compatPreset.mode,
+                      url: compatPreset.url,
+                      label: compatPreset.label,
+                  },
+              ]
+            : []),
+    ];
+    playbackQueueIndex = 0;
+
+    Toast.fire({
+        icon: 'info',
+        title: `Cambiando a ${preset.label}...`,
+    });
+
+    startCandidate(playbackQueue[0], resumeAt);
+}
+
+function forceCompatibilityMode() {
+    const compatPreset = qualityPresets.value.find((p) => p.id === 'compat');
+    if (compatPreset) {
+        selectQualityPreset(compatPreset);
+    } else if (route.params.itemId) {
+        initializePlayer(route.params.itemId, { resumeAt: currentTime.value || 0 });
+    }
+}
+
+async function selectSeriesEpisode(ep) {
+    showEpisodesPopover.value = false;
+    await sendProgressToApi(false);
+    await initializePlayer(route.params.itemId, {
+        episodeId: ep.jellyfin_item_id,
+        resumeAt: 0,
+    });
 }
 
 function togglePlay() {
@@ -561,7 +1035,6 @@ function skipSeconds(delta) {
         seekFeedback.value = null;
     }, 650);
 
-    // Reportar nueva posición
     sendProgressToApi(false);
 }
 
@@ -582,7 +1055,28 @@ function onTimeUpdate() {
 
 function onLoadedMetadata() {
     if (videoRef.value) {
-        duration.value = videoRef.value.duration || 596;
+        if (isFinite(videoRef.value.duration) && videoRef.value.duration > 0) {
+            duration.value = videoRef.value.duration;
+        }
+        updateActualResolution(videoRef.value);
+    }
+}
+
+function onVideoPlay() {
+    isPlaying.value = true;
+}
+
+function onVideoPlaying() {
+    isBuffering.value = false;
+    if (videoRef.value) {
+        updateActualResolution(videoRef.value);
+    }
+}
+
+function onVideoCanPlay() {
+    isBuffering.value = false;
+    if (videoRef.value) {
+        updateActualResolution(videoRef.value);
     }
 }
 
@@ -601,22 +1095,50 @@ function onVolumeChange() {
     isMuted.value = video.muted;
 }
 
-function selectAudioTrack(idx, track) {
+function applyTextTrackSelection() {
+    const video = videoRef.value;
+    if (!video || !video.textTracks) return;
+
+    const selectedSub =
+        selectedSubtitleIndex.value >= 0 ? subtitleTracks.value[selectedSubtitleIndex.value] : null;
+
+    for (let i = 0; i < video.textTracks.length; i++) {
+        const track = video.textTracks[i];
+        if (selectedSub && track.label === selectedSub.display_title) {
+            track.mode = 'showing';
+        } else {
+            track.mode = 'disabled';
+        }
+    }
+}
+
+async function selectAudioTrack(idx, track) {
     selectedAudioIndex.value = idx;
+    showTracksPopover.value = false;
+
     if (hlsInstance && hlsInstance.audioTracks && hlsInstance.audioTracks.length > idx) {
         hlsInstance.audioTrack = idx;
+        Toast.fire({ icon: 'success', title: `Audio: ${track.display_title}` });
+        return;
     }
-    Toast.fire({
-        icon: 'success',
-        title: `Audio: ${track.display_title}`,
+
+    // Re-negociar el stream con Jellyfin usando AudioStreamIndex real
+    Toast.fire({ icon: 'info', title: `Cambiando pista de audio a ${track.display_title}...` });
+    await initializePlayer(route.params.itemId, {
+        episodeId: activeEpisode.value?.jellyfin_item_id || null,
+        audioStreamIndex: track.index,
+        resumeAt: currentTime.value || 0,
     });
 }
 
 function selectSubtitleTrack(idx, sub) {
     selectedSubtitleIndex.value = idx;
-    if (hlsInstance && hlsInstance.subtitleTracks) {
+    applyTextTrackSelection();
+
+    if (hlsInstance && hlsInstance.subtitleTracks && hlsInstance.subtitleTracks.length > 0) {
         hlsInstance.subtitleTrack = idx;
     }
+
     Toast.fire({
         icon: 'info',
         title: idx === -1 ? 'Subtítulos desactivados' : `Subtítulos: ${sub.display_title}`,
@@ -660,6 +1182,18 @@ function onVideoEnded() {
     isPlaying.value = false;
     sendProgressToApi(true);
 
+    if (episodes.value.length > 1 && activeEpisode.value) {
+        const currentIdx = episodes.value.findIndex(
+            (e) => e.jellyfin_item_id === activeEpisode.value.jellyfin_item_id
+        );
+        if (currentIdx !== -1 && currentIdx + 1 < episodes.value.length) {
+            const nextEp = episodes.value[currentIdx + 1];
+            Toast.fire({ icon: 'info', title: `Siguiente episodio: ${nextEp.title}` });
+            selectSeriesEpisode(nextEp);
+            return;
+        }
+    }
+
     if (
         nextEpisode.value &&
         authStore.activeProfile?.preferences?.autoplay_next_episode !== false
@@ -673,6 +1207,16 @@ function onVideoEnded() {
 }
 
 async function goToNextEpisode() {
+    if (episodes.value.length > 1 && activeEpisode.value) {
+        const currentIdx = episodes.value.findIndex(
+            (e) => e.jellyfin_item_id === activeEpisode.value.jellyfin_item_id
+        );
+        if (currentIdx !== -1 && currentIdx + 1 < episodes.value.length) {
+            await selectSeriesEpisode(episodes.value[currentIdx + 1]);
+            return;
+        }
+    }
+
     if (!nextEpisode.value) return;
     await sendProgressToApi(false);
     showNextEpisodePreview.value = false;
@@ -707,8 +1251,10 @@ function handleKeydown(e) {
     } else if (e.key === ' ') {
         e.preventDefault();
         togglePlay();
-    } else if (e.key === 'Escape' && showTracksPopover.value) {
+    } else if (e.key === 'Escape' && anyPopoverOpen.value) {
         showTracksPopover.value = false;
+        showQualityPopover.value = false;
+        showEpisodesPopover.value = false;
     }
 }
 
@@ -716,6 +1262,11 @@ function destroyHls() {
     if (hlsInstance) {
         hlsInstance.destroy();
         hlsInstance = null;
+    }
+    if (videoRef.value) {
+        videoRef.value.pause();
+        videoRef.value.removeAttribute('src');
+        videoRef.value.load();
     }
 }
 
@@ -733,7 +1284,6 @@ onMounted(() => {
     onUserActivity();
     window.addEventListener('keydown', handleKeydown);
 
-    // Envío automático de progreso cada 15 segundos a POST /api/progress
     progressIntervalId = setInterval(() => {
         if (isPlaying.value && currentTime.value > 0) {
             sendProgressToApi(false);
@@ -746,6 +1296,7 @@ onBeforeUnmount(() => {
     if (progressIntervalId) clearInterval(progressIntervalId);
     if (controlsTimeoutId) clearTimeout(controlsTimeoutId);
     if (seekFeedbackTimeoutId) clearTimeout(seekFeedbackTimeoutId);
+    clearBlackScreenWatchdog();
     sendProgressToApi(false);
     destroyHls();
 });

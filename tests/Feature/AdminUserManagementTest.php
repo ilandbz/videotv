@@ -100,12 +100,12 @@ class AdminUserManagementTest extends TestCase
 
         $createdUserId = $createResponse->json('data.id');
 
-        // Listar usuarios
+        // Listar usuarios (admin tiene adult=false por defecto, solo María tiene adult=true)
         $this->actingAs($this->admin)
             ->getJson('/api/admin/users')
             ->assertStatus(200)
             ->assertJsonPath('summary.total', 2)
-            ->assertJsonPath('summary.adult_enabled', 2);
+            ->assertJsonPath('summary.adult_enabled', 1);
 
         // Actualizar privilegios y restablecer clave
         $updateResponse = $this->actingAs($this->admin)->putJson("/api/admin/users/{$createdUserId}", [

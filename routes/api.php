@@ -51,6 +51,10 @@ Route::middleware('auth:sanctum')->group(function () {
         Route::patch('/catalog/{itemId}', [AdminMediaUploadController::class, 'updateCatalogItem']);
         Route::delete('/catalog/{itemId}', [AdminMediaUploadController::class, 'destroyCatalogItem']);
         Route::post('/presigned-upload-url', [AdminMediaUploadController::class, 'generatePresignedUrl']);
+        Route::post('/multipart/initiate', [AdminMediaUploadController::class, 'initiateMultipartUpload']);
+        Route::post('/multipart/presign-part', [AdminMediaUploadController::class, 'presignMultipartPart']);
+        Route::post('/multipart/complete', [AdminMediaUploadController::class, 'completeMultipartUpload']);
+        Route::post('/multipart/abort', [AdminMediaUploadController::class, 'abortMultipartUpload']);
         Route::post('/notify-upload-complete', [AdminMediaUploadController::class, 'notifyUploadComplete']);
         Route::post('/sync-catalog', [AdminMediaUploadController::class, 'syncCatalog']);
     });

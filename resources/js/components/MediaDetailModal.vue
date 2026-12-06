@@ -40,8 +40,8 @@
                                 <i class="fa-solid fa-star me-1"></i>
                                 {{ media.metadata.CommunityRating }} Match
                             </span>
-                            <span class="badge bg-dark border border-secondary">HD 1080p</span>
-                            <span class="badge bg-dark border border-secondary">HLS ABR</span>
+                            <span class="badge bg-dark border border-secondary">{{ resolutionBadge }}</span>
+                            <span class="badge bg-dark border border-secondary">Direct Play / HLS</span>
                         </div>
                         <h2 class="fw-black mb-3 text-white">{{ media.title }}</h2>
 
@@ -156,5 +156,19 @@ const formattedRuntime = computed(() => {
     const hours = Math.floor(totalMinutes / 60);
     const minutes = totalMinutes % 60;
     return hours > 0 ? `${hours}h ${minutes}m` : `${minutes} min`;
+});
+
+const resolutionBadge = computed(() => {
+    const sources = props.media?.metadata?.MediaSources || [];
+    const streams = sources[0]?.MediaStreams || [];
+    const video = streams.find((s) => s.Type === 'Video');
+    const h = Number(video?.Height || 0);
+    const w = Number(video?.Width || 0);
+    if (w >= 3000 || h >= 1800) return '4K UHD';
+    if (w >= 2400 || h >= 1350) return '1440p QHD';
+    if (w >= 1800 || h >= 1000) return '1080p Full HD';
+    if (w >= 1200 || h >= 680) return '720p HD';
+    if (h > 0) return `${h}p SD`;
+    return 'HD / 4K';
 });
 </script>

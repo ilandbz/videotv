@@ -43,11 +43,7 @@ class UserFactory extends Factory
     {
         return $this->state(fn (array $attributes) => [
             'is_admin' => true,
-            'catalog_permissions' => [
-                'movies' => true,
-                'series' => true,
-                'adult' => true,
-            ],
+            'catalog_permissions' => User::DEFAULT_CATALOG_PERMISSIONS,
         ]);
     }
 

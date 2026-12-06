@@ -79,8 +79,8 @@ export const useCatalogStore = defineStore('catalog', () => {
         return data;
     }
 
-    async function fetchStreamDetails(itemId) {
-        const { data } = await api.get(`/stream/${itemId}`);
+    async function fetchStreamDetails(itemId, params = {}) {
+        const { data } = await api.get(`/stream/${itemId}`, { params });
         return data.data;
     }
 

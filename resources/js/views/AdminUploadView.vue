@@ -104,7 +104,7 @@
                                     ref="videoInputRef"
                                     type="file"
                                     class="d-none"
-                                    accept=".mp4,.mkv,.webm,.mov,.avi,video/*"
+                                    accept=".mp4,.m4v,.mkv,.webm,.mov,.avi,.wmv,.flv,.mpg,.mpeg,.ts,.m2ts,.3gp,.ogv,.divx,video/*"
                                     :disabled="uploading"
                                     @change="onVideoSelected"
                                 />
@@ -113,7 +113,7 @@
                                     <i class="fa-solid fa-cloud-arrow-up display-4 text-videotv-red mb-3 d-block"></i>
                                     <h6 class="fw-bold mb-1">Arrastra tu archivo de video aquí o haz clic para buscar</h6>
                                     <p class="small text-secondary mb-0">
-                                        Formatos recomendados: <strong>.MP4</strong> (Direct Play rápido) o <strong>.MKV</strong> · Máx. 5 GB por subida directa
+                                        Soporta <strong>4K / HD (.MP4, .MKV, .WEBM)</strong> y <strong>formatos antiguos (.AVI, .WMV, .MPG, .FLV)</strong> · Subida Multipart automática para archivos &gt; 4.5 GB
                                     </p>
                                 </template>
 
@@ -126,11 +126,15 @@
                                             <div class="overflow-hidden">
                                                 <div class="fw-bold text-white text-truncate">{{ videoFile.name }}</div>
                                                 <div class="small text-secondary">
-                                                    {{ formatBytes(videoFile.size) }} · {{ videoFile.type || 'video/mp4' }}
+                                                    {{ formatBytes(videoFile.size) }} · {{ videoFile.type || videoExtension.toUpperCase() }}
                                                 </div>
-                                                <div v-if="videoFile.size > FIVE_GB" class="small text-warning mt-1">
-                                                    <i class="fa-solid fa-triangle-exclamation me-1"></i>
-                                                    Supera los 5 GB límite de PUT directo en R2.
+                                                <div v-if="isLargeMultipartFile" class="small text-info mt-1">
+                                                    <i class="fa-solid fa-layer-group me-1"></i>
+                                                    Modo <strong>Multipart 4K</strong> activo (divide automáticamente archivos &gt; 4.5 GB en bloques para R2).
+                                                </div>
+                                                <div v-if="isLegacyVideoExtension" class="small text-warning mt-1">
+                                                    <i class="fa-solid fa-wand-magic-sparkles me-1"></i>
+                                                    Formato antiguo detectado (.{{ videoExtension }}): VideoTV activará transcodificación compatible H.264 + AAC automáticamente.
                                                 </div>
                                             </div>
                                         </div>
@@ -347,7 +351,7 @@
                             <button
                                 type="submit"
                                 class="btn btn-videotv-red btn-lg w-100 py-3 fw-bold"
-                                :disabled="uploading || !videoFile || !form.title || videoFile.size > FIVE_GB"
+                                :disabled="uploading || !videoFile || !form.title"
                             >
                                 <span v-if="uploading">
                                     <i class="fa-solid fa-circle-notch fa-spin me-2"></i>
@@ -496,7 +500,8 @@ import api from '@/services/api';
 import { useAuthStore } from '@/stores/authStore';
 import { DarkSwal, Toast } from '@/utils/swal';
 
-const FIVE_GB = 5 * 1024 * 1024 * 1024;
+const MULTIPART_THRESHOLD = Math.floor(4.5 * 1024 * 1024 * 1024);
+const LEGACY_EXTENSIONS = ['avi', 'wmv', 'flv', 'mpg', 'mpeg', 'divx', '3gp', 'ogv', 'ts', 'm2ts'];
 
 const router = useRouter();
 const authStore = useAuthStore();
@@ -533,6 +538,8 @@ const loadingCatalog = ref(false);
 const syncingCatalog = ref(false);
 
 let activeXhr = null;
+let uploadCancelled = false;
+let activeMultipartContext = null;
 let countdownTimerId = null;
 
 const stageIcon = computed(() => {
@@ -566,6 +573,12 @@ const videoExtension = computed(() => {
     const parts = videoFile.value.name.split('.');
     return parts.length > 1 ? parts.pop().toLowerCase() : 'mp4';
 });
+
+const isLargeMultipartFile = computed(() => Boolean(videoFile.value && videoFile.value.size >= MULTIPART_THRESHOLD));
+
+const isLegacyVideoExtension = computed(() =>
+    Boolean(videoFile.value && LEGACY_EXTENSIONS.includes(videoExtension.value))
+);
 
 const previewTargetPath = computed(() => {
     const title = sanitizedTitle.value;
@@ -664,30 +677,37 @@ function clearSubtitleFile() {
     if (subtitleInputRef.value) subtitleInputRef.value.value = '';
 }
 
-function putFileWithProgress(url, file, contentType) {
+function putFileWithProgress(url, blob, contentType, options = {}) {
     return new Promise((resolve, reject) => {
         const xhr = new XMLHttpRequest();
         activeXhr = xhr;
-        const startTime = Date.now();
+        const startTime = options.startTime || Date.now();
+        const baseLoaded = options.baseLoaded || 0;
+        const overallTotal = options.overallTotal || blob.size;
 
         xhr.open('PUT', url, true);
-        xhr.setRequestHeader('Content-Type', contentType);
+        if (contentType) {
+            xhr.setRequestHeader('Content-Type', contentType);
+        }
 
         xhr.upload.onprogress = (event) => {
             if (!event.lengthComputable) return;
-            uploadedBytes.value = event.loaded;
-            totalBytes.value = event.total;
-            uploadProgress.value = Math.min(99, Math.round((event.loaded / event.total) * 100));
+            const currentLoaded = baseLoaded + event.loaded;
+            uploadedBytes.value = currentLoaded;
+            totalBytes.value = overallTotal;
+            uploadProgress.value = Math.min(99, Math.round((currentLoaded / overallTotal) * 100));
             const elapsedSec = (Date.now() - startTime) / 1000;
             if (elapsedSec > 0.3) {
-                uploadSpeedBps.value = event.loaded / elapsedSec;
+                uploadSpeedBps.value = currentLoaded / elapsedSec;
             }
         };
 
         xhr.onload = () => {
             activeXhr = null;
             if (xhr.status >= 200 && xhr.status < 300) {
-                resolve();
+                resolve({
+                    etag: xhr.getResponseHeader('ETag') || xhr.getResponseHeader('etag') || null,
+                });
             } else {
                 reject(new Error(`Cloudflare R2 respondió HTTP ${xhr.status}`));
             }
@@ -703,25 +723,105 @@ function putFileWithProgress(url, file, contentType) {
             reject(new Error('CANCELLED'));
         };
 
-        xhr.send(file);
+        xhr.send(blob);
     });
 }
 
 function cancelUpload() {
+    uploadCancelled = true;
     if (activeXhr) {
         activeXhr.abort();
     }
+    if (activeMultipartContext) {
+        const ctx = activeMultipartContext;
+        activeMultipartContext = null;
+        api.post('/admin/media/multipart/abort', {
+            target_path: ctx.targetPath,
+            upload_id: ctx.uploadId,
+        }).catch(() => {});
+    }
+}
+
+async function uploadLargeFileMultipart(basePayload, file, videoContentType) {
+    uploadStage.value = 'presigning';
+    stageMessage.value = 'Iniciando sesión Multipart 4K en Cloudflare R2...';
+
+    const { data: init } = await api.post('/admin/media/multipart/initiate', {
+        ...basePayload,
+        filename: `${sanitizedTitle.value} (${form.year}).${videoExtension.value}`,
+        content_type: videoContentType,
+        file_size: file.size,
+    });
+
+    const partSize = init.part_size || 50 * 1024 * 1024;
+    const totalParts = init.parts_count || Math.ceil(file.size / partSize);
+    activeMultipartContext = {
+        targetPath: init.target_path,
+        uploadId: init.upload_id,
+    };
+
+    const completedParts = [];
+    const uploadStartTime = Date.now();
+    uploadStage.value = 'uploading';
+
+    for (let partNumber = 1; partNumber <= totalParts; partNumber++) {
+        if (uploadCancelled) {
+            throw new Error('CANCELLED');
+        }
+
+        const start = (partNumber - 1) * partSize;
+        const end = Math.min(start + partSize, file.size);
+        const chunk = file.slice(start, end);
+
+        stageMessage.value = `Subiendo "${form.title}" (bloque ${partNumber} de ${totalParts})...`;
+
+        const { data: signedPart } = await api.post('/admin/media/multipart/presign-part', {
+            target_path: init.target_path,
+            upload_id: init.upload_id,
+            part_number: partNumber,
+            expires_in_minutes: 60,
+        });
+
+        const { etag } = await putFileWithProgress(signedPart.upload_url, chunk, null, {
+            startTime: uploadStartTime,
+            baseLoaded: start,
+            overallTotal: file.size,
+        });
+
+        if (!etag) {
+            throw new Error(
+                'Cloudflare R2 no expuso la cabecera ETag en CORS. Agrega "ETag" en ExposeHeaders de la política CORS del bucket R2.'
+            );
+        }
+
+        completedParts.push({
+            part_number: partNumber,
+            etag,
+        });
+    }
+
+    uploadStage.value = 'notifying';
+    uploadProgress.value = 100;
+    stageMessage.value = 'Ensamblando archivo 4K en Cloudflare R2 y notificando a Jellyfin...';
+
+    await api.post('/admin/media/multipart/complete', {
+        target_path: init.target_path,
+        upload_id: init.upload_id,
+        title: form.title.trim(),
+        parts: completedParts,
+    });
+
+    activeMultipartContext = null;
+
+    return init.target_path;
 }
 
 async function startUploadFlow() {
     if (!videoFile.value) return;
 
-    if (videoFile.value.size > FIVE_GB) {
-        DarkSwal.fire('Archivo demasiado grande', 'El límite de subida directa PUT en Cloudflare R2 es de 5 GB.', 'warning');
-        return;
-    }
-
     stopCountdown();
+    uploadCancelled = false;
+    activeMultipartContext = null;
     uploading.value = true;
     uploadStage.value = 'presigning';
     stageMessage.value = 'Solicitando URL prefirmada a Laravel (Cloudflare R2)...';
@@ -745,18 +845,27 @@ async function startUploadFlow() {
                 : {}),
         };
 
-        // 1. Solicitar Presigned URL para el video
-        const videoContentType = videoFile.value.type || (videoExtension.value === 'mp4' ? 'video/mp4' : 'video/x-matroska');
-        const { data: presign } = await api.post('/admin/media/presigned-upload-url', {
-            ...basePayload,
-            filename: `${sanitizedTitle.value} (${form.year}).${videoExtension.value}`,
-            content_type: videoContentType,
-        });
+        const videoContentType = videoFile.value.type || (videoExtension.value === 'mp4' ? 'video/mp4' : 'application/octet-stream');
+        let uploadedTargetPath = '';
+        let alreadyNotifiedJellyfin = false;
 
-        // 2. Subir video directo a Cloudflare R2
-        uploadStage.value = 'uploading';
-        stageMessage.value = `Subiendo "${form.title}" directo a Cloudflare R2...`;
-        await putFileWithProgress(presign.upload_url, videoFile.value, presign.headers?.['Content-Type'] || videoContentType);
+        if (videoFile.value.size >= MULTIPART_THRESHOLD) {
+            uploadedTargetPath = await uploadLargeFileMultipart(basePayload, videoFile.value, videoContentType);
+            alreadyNotifiedJellyfin = true;
+        } else {
+            // 1. Solicitar Presigned URL para el video
+            const { data: presign } = await api.post('/admin/media/presigned-upload-url', {
+                ...basePayload,
+                filename: `${sanitizedTitle.value} (${form.year}).${videoExtension.value}`,
+                content_type: videoContentType,
+            });
+
+            // 2. Subir video directo a Cloudflare R2
+            uploadStage.value = 'uploading';
+            stageMessage.value = `Subiendo "${form.title}" directo a Cloudflare R2...`;
+            await putFileWithProgress(presign.upload_url, videoFile.value, presign.headers?.['Content-Type'] || videoContentType);
+            uploadedTargetPath = presign.target_path;
+        }
 
         // 2b. Si adjuntó subtítulo, subirlo también a la misma carpeta
         if (subtitleFile.value) {
@@ -773,14 +882,16 @@ async function startUploadFlow() {
         }
 
         // 3. Notificar finalización a Laravel -> POST /Library/Refresh en Jellyfin
-        uploadProgress.value = 100;
-        uploadStage.value = 'notifying';
-        stageMessage.value = 'Subida completada. Notificando escaneo a Jellyfin...';
+        if (!alreadyNotifiedJellyfin || subtitleFile.value) {
+            uploadProgress.value = 100;
+            uploadStage.value = 'notifying';
+            stageMessage.value = 'Subida completada. Notificando escaneo a Jellyfin...';
 
-        await api.post('/admin/media/notify-upload-complete', {
-            target_path: presign.target_path,
-            title: form.title.trim(),
-        });
+            await api.post('/admin/media/notify-upload-complete', {
+                target_path: uploadedTargetPath,
+                title: form.title.trim(),
+            });
+        }
 
         Toast.fire({
             icon: 'success',
@@ -792,6 +903,14 @@ async function startUploadFlow() {
         clearSubtitleFile();
         startAutoSyncCountdown(70);
     } catch (error) {
+        if (activeMultipartContext) {
+            const ctx = activeMultipartContext;
+            activeMultipartContext = null;
+            api.post('/admin/media/multipart/abort', {
+                target_path: ctx.targetPath,
+                upload_id: ctx.uploadId,
+            }).catch(() => {});
+        }
         if (error?.message === 'CANCELLED') {
             uploadStage.value = 'idle';
             stageMessage.value = '';
