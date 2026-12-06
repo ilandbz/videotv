@@ -78,6 +78,9 @@ class SyncJellyfinCatalogCommand extends Command
 
             $recordsToUpsert = [];
             $now = now();
+            $existingAdultIds = MediaCatalog::where('is_adult', true)
+                ->pluck('jellyfin_item_id')
+                ->flip();
 
             foreach ($items as $item) {
                 $itemId = $item['Id'] ?? null;
@@ -95,6 +98,8 @@ class SyncJellyfinCatalogCommand extends Command
                 $rating = ($officialRating !== null && $officialRating !== '')
                     ? (string) $officialRating
                     : ($communityRating !== null && $communityRating !== '' ? (string) $communityRating : null);
+                $isAdult = $existingAdultIds->has($itemId)
+                    || $this->detectAdultContent($item['Path'] ?? null, $officialRating, $genres);
 
                 $metadata = [
                     'RunTimeTicks' => $item['RunTimeTicks'] ?? null,
@@ -133,6 +138,7 @@ class SyncJellyfinCatalogCommand extends Command
                     'rating' => $rating,
                     'genres' => json_encode($genres),
                     'type' => $itemType,
+                    'is_adult' => $isAdult,
                     'metadata' => json_encode($metadata),
                     'synced_at' => $now,
                     'created_at' => $now,
@@ -151,7 +157,7 @@ class SyncJellyfinCatalogCommand extends Command
                 MediaCatalog::upsert(
                     $chunk,
                     ['jellyfin_item_id'],
-                    ['title', 'overview', 'year', 'rating', 'genres', 'type', 'metadata', 'synced_at', 'updated_at']
+                    ['title', 'overview', 'year', 'rating', 'genres', 'type', 'is_adult', 'metadata', 'synced_at', 'updated_at']
                 );
             }
 
@@ -179,5 +185,30 @@ class SyncJellyfinCatalogCommand extends Command
 
             return self::FAILURE;
         }
+    }
+
+    /**
+     * Detecta si un ítem de Jellyfin corresponde al catálogo de adultos (+18)
+     * por ruta de carpeta (adult/, adultos/, xxx/, 18+), clasificación oficial o género.
+     *
+     * @param  list<string>  $genres
+     */
+    protected function detectAdultContent(?string $path, mixed $officialRating, array $genres): bool
+    {
+        if (is_string($path) && preg_match('#(^|[\\\\/])(adult|adultos|xxx|18\+)([\\\\/]|$)#i', $path) === 1) {
+            return true;
+        }
+
+        if (is_string($officialRating) && in_array(strtoupper(trim($officialRating)), ['NC-17', 'X', 'XXX', '18+', '+18', 'ADULT', 'ADULTOS'], true)) {
+            return true;
+        }
+
+        foreach ($genres as $genre) {
+            if (is_string($genre) && preg_match('/^(adult|adultos|erotic|er[oó]tico|xxx|18\+|\+18)$/i', trim($genre)) === 1) {
+                return true;
+            }
+        }
+
+        return false;
     }
 }

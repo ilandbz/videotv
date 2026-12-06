@@ -29,9 +29,12 @@
                     </button>
 
                     <div class="position-absolute bottom-0 start-0 p-4 w-100" style="z-index: 4;">
-                        <div class="d-flex align-items-center gap-2 mb-2">
+                        <div class="d-flex align-items-center gap-2 mb-2 flex-wrap">
                             <span class="badge bg-danger px-2 py-1">
                                 {{ media.type === 'Series' ? 'SERIE DE TV' : 'PELÍCULA' }}
+                            </span>
+                            <span v-if="media.is_adult" class="badge bg-warning text-dark fw-bold px-2 py-1">
+                                +18 ADULTOS
                             </span>
                             <span v-if="media.metadata?.CommunityRating" class="badge bg-success">
                                 <i class="fa-solid fa-star me-1"></i>

@@ -30,19 +30,19 @@ class AuthController extends Controller
             ]);
         }
 
+        if (! $user->isAccountActive()) {
+            return response()->json([
+                'status' => 'error',
+                'message' => 'Tu cuenta se encuentra suspendida. Contacta al administrador.',
+            ], 403);
+        }
+
         $token = $user->createToken('videotv_auth_token')->plainTextToken;
 
         return response()->json([
             'status' => 'success',
             'token' => $token,
-            'user' => [
-                'id' => $user->id,
-                'name' => $user->name,
-                'email' => $user->email,
-                'subscription_status' => $user->subscription_status,
-                'is_admin' => (bool) $user->is_admin,
-                'settings' => $user->settings,
-            ],
+            'user' => $this->serializeUser($user),
             'profiles' => $user->profiles()->get(['id', 'name', 'avatar_url', 'is_kids', 'pin', 'preferences']),
         ]);
     }
@@ -57,15 +57,48 @@ class AuthController extends Controller
 
         return response()->json([
             'status' => 'success',
-            'user' => [
-                'id' => $user->id,
-                'name' => $user->name,
-                'email' => $user->email,
-                'subscription_status' => $user->subscription_status,
-                'is_admin' => (bool) $user->is_admin,
-                'settings' => $user->settings,
-            ],
+            'user' => $this->serializeUser($user),
             'profiles' => $user->profiles()->get(),
+        ]);
+    }
+
+    /**
+     * Permite al usuario autenticado cambiar su propia contraseña.
+     * PUT /api/auth/password
+     */
+    public function changePassword(Request $request): JsonResponse
+    {
+        $validated = $request->validate([
+            'current_password' => ['required', 'string'],
+            'password' => ['required', 'string', 'min:8', 'confirmed', 'different:current_password'],
+        ], [
+            'password.different' => 'La nueva contraseña debe ser diferente a la contraseña actual.',
+            'password.confirmed' => 'La confirmación de la nueva contraseña no coincide.',
+            'password.min' => 'La nueva contraseña debe tener al menos 8 caracteres.',
+        ]);
+
+        $user = $request->user();
+
+        if (! Hash::check($validated['current_password'], $user->password)) {
+            throw ValidationException::withMessages([
+                'current_password' => ['La contraseña actual es incorrecta.'],
+            ]);
+        }
+
+        $user->update([
+            'password' => $validated['password'],
+        ]);
+
+        $currentToken = $user->currentAccessToken();
+        $currentTokenId = is_object($currentToken) && isset($currentToken->id) ? $currentToken->id : null;
+
+        if ($currentTokenId !== null) {
+            $user->tokens()->where('id', '!=', $currentTokenId)->delete();
+        }
+
+        return response()->json([
+            'status' => 'success',
+            'message' => 'Contraseña actualizada correctamente.',
         ]);
     }
 
@@ -85,5 +118,23 @@ class AuthController extends Controller
             'status' => 'success',
             'message' => 'Sesión cerrada correctamente.',
         ]);
+    }
+
+    /**
+     * Serializa la estructura pública del usuario autenticado.
+     *
+     * @return array<string, mixed>
+     */
+    protected function serializeUser(User $user): array
+    {
+        return [
+            'id' => $user->id,
+            'name' => $user->name,
+            'email' => $user->email,
+            'subscription_status' => $user->subscription_status,
+            'is_admin' => (bool) $user->is_admin,
+            'catalog_permissions' => $user->effectiveCatalogPermissions(),
+            'settings' => $user->settings,
+        ];
     }
 }

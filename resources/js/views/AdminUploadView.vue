@@ -14,7 +14,12 @@
                     </span>
                 </div>
 
-                <div class="d-flex align-items-center gap-2">
+                <div class="d-flex align-items-center gap-2 flex-wrap">
+                    <router-link to="/admin/users" class="btn btn-sm btn-outline-info">
+                        <i class="fa-solid fa-user-shield me-1"></i>
+                        Gestionar usuarios
+                    </router-link>
+
                     <button
                         type="button"
                         class="btn btn-sm btn-outline-light"
@@ -53,7 +58,7 @@
                             </div>
                         </div>
 
-                        <!-- Selector Película / Serie -->
+                        <!-- Selector Película / Serie / Adultos +18 -->
                         <div class="btn-group w-100 mb-4" role="group">
                             <button
                                 type="button"
@@ -71,7 +76,16 @@
                                 :disabled="uploading"
                                 @click="form.type = 'show'"
                             >
-                                <i class="fa-solid fa-tv me-2"></i>Serie / Episodio (shows/)
+                                <i class="fa-solid fa-tv me-2"></i>Serie (shows/)
+                            </button>
+                            <button
+                                type="button"
+                                class="btn py-2 fw-semibold"
+                                :class="form.type === 'adult' ? 'btn-videotv-red' : 'btn-dark border-secondary border-opacity-50 text-secondary'"
+                                :disabled="uploading"
+                                @click="form.type = 'adult'"
+                            >
+                                <i class="fa-solid fa-fire-flame-curved me-2"></i>Adultos +18 (adult/)
                             </button>
                         </div>
 
@@ -136,7 +150,13 @@
                             <div class="row g-3 mb-3">
                                 <div class="col-md-8">
                                     <label class="form-label small text-secondary">
-                                        {{ form.type === 'movie' ? 'Título de la Película' : 'Nombre de la Serie' }}
+                                        {{
+                                            form.type === 'show'
+                                                ? 'Nombre de la Serie'
+                                                : form.type === 'adult'
+                                                    ? 'Título del Video Adultos (+18)'
+                                                    : 'Título de la Película'
+                                        }}
                                     </label>
                                     <input
                                         v-model="form.title"
@@ -345,23 +365,29 @@
                 <!-- Columna Derecha: Estado del catálogo sincronizado -->
                 <div class="col-lg-5">
                     <!-- Tarjetas de resumen -->
-                    <div class="row g-3 mb-4">
-                        <div class="col-4">
+                    <div class="row g-2 mb-4">
+                        <div class="col-3">
                             <div class="bg-videotv-card border border-secondary border-opacity-25 rounded-4 p-3 text-center">
                                 <div class="small text-secondary">Total</div>
-                                <div class="fs-2 fw-black text-white">{{ counts.total }}</div>
+                                <div class="fs-3 fw-black text-white">{{ counts.total }}</div>
                             </div>
                         </div>
-                        <div class="col-4">
+                        <div class="col-3">
                             <div class="bg-videotv-card border border-secondary border-opacity-25 rounded-4 p-3 text-center">
                                 <div class="small text-secondary">Películas</div>
-                                <div class="fs-2 fw-black text-videotv-red">{{ counts.movies }}</div>
+                                <div class="fs-3 fw-black text-videotv-red">{{ counts.movies }}</div>
                             </div>
                         </div>
-                        <div class="col-4">
+                        <div class="col-3">
                             <div class="bg-videotv-card border border-secondary border-opacity-25 rounded-4 p-3 text-center">
                                 <div class="small text-secondary">Series</div>
-                                <div class="fs-2 fw-black text-primary">{{ counts.series }}</div>
+                                <div class="fs-3 fw-black text-primary">{{ counts.series }}</div>
+                            </div>
+                        </div>
+                        <div class="col-3">
+                            <div class="bg-videotv-card border border-danger border-opacity-50 rounded-4 p-3 text-center">
+                                <div class="small text-secondary">+18</div>
+                                <div class="fs-3 fw-black text-warning">{{ counts.adult }}</div>
                             </div>
                         </div>
                     </div>
@@ -415,6 +441,13 @@
                                         >
                                             {{ item.type === 'Series' ? 'SERIE' : 'PELÍCULA' }}
                                         </span>
+                                        <span
+                                            v-if="item.is_adult"
+                                            class="badge bg-warning text-dark fw-bold"
+                                            style="font-size: 0.65rem;"
+                                        >
+                                            +18
+                                        </span>
                                         <span>{{ item.year || '—' }}</span>
                                         <span v-if="item.rating" class="border border-secondary px-1 rounded" style="font-size: 0.68rem;">
                                             {{ item.rating }}
@@ -422,6 +455,15 @@
                                     </div>
                                 </div>
                                 <div class="d-flex align-items-center gap-1 flex-shrink-0">
+                                    <button
+                                        type="button"
+                                        class="btn btn-sm fw-bold"
+                                        :class="item.is_adult ? 'btn-warning text-dark' : 'btn-outline-secondary'"
+                                        :title="item.is_adult ? 'Quitar etiqueta Adultos (+18)' : 'Marcar como Adultos (+18)'"
+                                        @click="toggleAdultFlag(item)"
+                                    >
+                                        +18
+                                    </button>
                                     <router-link
                                         :to="`/watch/${item.jellyfin_item_id}`"
                                         class="btn btn-sm btn-videotv-red"
@@ -486,7 +528,7 @@ const uploadSpeedBps = ref(0);
 const autoSyncCountdown = ref(0);
 
 const catalogItems = ref([]);
-const counts = reactive({ movies: 0, series: 0, total: 0 });
+const counts = reactive({ movies: 0, series: 0, adult: 0, total: 0 });
 const loadingCatalog = ref(false);
 const syncingCatalog = ref(false);
 
@@ -530,6 +572,9 @@ const previewTargetPath = computed(() => {
     const year = form.year || 2024;
     if (form.type === 'movie') {
         return `movies/${title} (${year})/${title} (${year}).${videoExtension.value}`;
+    }
+    if (form.type === 'adult') {
+        return `adult/${title} (${year})/${title} (${year}).${videoExtension.value}`;
     }
     const s = String(form.season ?? 1).padStart(2, '0');
     const e = String(form.episode ?? 1).padStart(2, '0');
@@ -807,6 +852,7 @@ async function fetchAdminCatalog() {
         catalogItems.value = data.data || [];
         counts.movies = data.counts?.movies ?? 0;
         counts.series = data.counts?.series ?? 0;
+        counts.adult = data.counts?.adult ?? 0;
         counts.total = data.counts?.total ?? catalogItems.value.length;
     } catch (error) {
         if (error.response?.status === 403) {
@@ -827,6 +873,7 @@ async function handleSyncCatalog(refreshJellyfin = true) {
         catalogItems.value = data.data || [];
         counts.movies = data.counts?.movies ?? 0;
         counts.series = data.counts?.series ?? 0;
+        counts.adult = data.counts?.adult ?? 0;
         counts.total = data.counts?.total ?? catalogItems.value.length;
         Toast.fire({
             icon: 'success',
@@ -839,6 +886,28 @@ async function handleSyncCatalog(refreshJellyfin = true) {
         return false;
     } finally {
         syncingCatalog.value = false;
+    }
+}
+
+async function toggleAdultFlag(item) {
+    const nextValue = !item.is_adult;
+    try {
+        const { data } = await api.patch(`/admin/media/catalog/${item.jellyfin_item_id}`, {
+            is_adult: nextValue,
+        });
+        item.is_adult = !!data.data?.is_adult;
+        if (data.counts) {
+            counts.movies = data.counts.movies ?? counts.movies;
+            counts.series = data.counts.series ?? counts.series;
+            counts.adult = data.counts.adult ?? counts.adult;
+            counts.total = data.counts.total ?? counts.total;
+        }
+        Toast.fire({
+            icon: 'success',
+            title: data.message || (item.is_adult ? 'Marcado como Adultos +18' : 'Movido al catálogo estándar'),
+        });
+    } catch (error) {
+        DarkSwal.fire('Error', error.response?.data?.message || 'No se pudo actualizar la clasificación +18.', 'error');
     }
 }
 
@@ -857,12 +926,14 @@ async function confirmRemoveItem(item) {
     try {
         await api.delete(`/admin/media/catalog/${item.jellyfin_item_id}`);
         catalogItems.value = catalogItems.value.filter((i) => i.jellyfin_item_id !== item.jellyfin_item_id);
-        if (item.type === 'Series') {
+        if (item.is_adult) {
+            counts.adult = Math.max(0, counts.adult - 1);
+        } else if (item.type === 'Series') {
             counts.series = Math.max(0, counts.series - 1);
         } else {
             counts.movies = Math.max(0, counts.movies - 1);
         }
-        counts.total = counts.movies + counts.series;
+        counts.total = counts.movies + counts.series + counts.adult;
         Toast.fire({ icon: 'info', title: 'Registro eliminado del catálogo local' });
     } catch {
         DarkSwal.fire('Error', 'No se pudo eliminar el registro.', 'error');

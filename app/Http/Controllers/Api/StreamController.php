@@ -4,8 +4,11 @@ namespace App\Http\Controllers\Api;
 
 use App\Http\Controllers\Controller;
 use App\Models\MediaCatalog;
+use App\Models\Profile;
+use App\Models\User;
 use App\Models\WatchHistory;
 use App\Services\JellyfinClientService;
+use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Log;
@@ -32,6 +35,14 @@ class StreamController extends Controller
     public function home(Request $request): JsonResponse
     {
         $user = $request->user();
+
+        if ($user && ! $user->isAccountActive()) {
+            return response()->json([
+                'status' => 'error',
+                'message' => 'Tu cuenta se encuentra suspendida. Contacta al administrador.',
+            ], 403);
+        }
+
         $profileId = $request->header('X-Profile-Id', $request->query('profile_id'));
 
         $profile = null;
@@ -41,31 +52,36 @@ class StreamController extends Controller
             $profile = $user->profiles()->first();
         }
 
-        $isKids = $profile ? $profile->is_kids : false;
+        $isKids = $profile ? (bool) $profile->is_kids : false;
+        $permissions = $user ? $user->effectiveCatalogPermissions() : User::DEFAULT_CATALOG_PERMISSIONS;
+        $canViewAdult = $permissions['adult'] && ! $isKids;
 
-        // Query base para el catálogo
-        $query = MediaCatalog::query();
+        // Query base para contenido estándar permitido según privilegios de cuenta y perfil
+        $standardQuery = MediaCatalog::query()->where('is_adult', false);
+        $this->applyStandardCatalogFilters($standardQuery, $permissions, $isKids);
 
-        // Si es perfil infantil, restringir por clasificación familiar
-        if ($isKids) {
-            $query->where(function ($q) {
-                $q->whereIn('rating', self::KIDS_ALLOWED_RATINGS)
-                    ->orWhereNull('rating');
-            });
-        }
+        // Query base para contenido adulto (+18)
+        $adultQuery = MediaCatalog::query()->where('is_adult', true);
 
         // IDs de elementos en "Mi Lista" para marcar en el frontend
         $myListIds = $profile
             ? $profile->myList()->pluck('jellyfin_item_id')->toArray()
             : [];
 
-        // 1. Contenidos destacados para Hero Banner / Billboard
-        $featured = (clone $query)
+        // 1. Contenidos destacados para Hero Banner / Billboard (priorizando catálogo general)
+        $featured = (clone $standardQuery)
             ->latest('synced_at')
             ->limit(5)
             ->get();
 
-        // 2. "Seguir viendo" (Watch History pendiente del perfil)
+        if ($featured->isEmpty() && $canViewAdult) {
+            $featured = (clone $adultQuery)
+                ->latest('synced_at')
+                ->limit(5)
+                ->get();
+        }
+
+        // 2. "Seguir viendo" (Watch History pendiente del perfil, filtrado por permisos vigentes)
         $continueWatching = [];
         if ($profile) {
             $continueWatching = WatchHistory::with('media')
@@ -73,9 +89,10 @@ class StreamController extends Controller
                 ->where('completed', false)
                 ->where('percentage', '>', 0)
                 ->orderByDesc('last_watched_at')
-                ->limit(12)
+                ->limit(24)
                 ->get()
-                ->filter(fn ($history) => $history->media !== null)
+                ->filter(fn ($history) => $history->media !== null && $this->canProfileAccessMedia($user, $profile, $history->media)[0])
+                ->take(12)
                 ->values()
                 ->map(function ($history) {
                     return [
@@ -89,34 +106,49 @@ class StreamController extends Controller
                 });
         }
 
-        // 3. "Mi Lista" (Favoritos del perfil)
+        // 3. "Mi Lista" (Favoritos del perfil, filtrados por permisos vigentes)
         $myList = [];
         if ($profile) {
             $myList = $profile->favoriteMedia()
                 ->orderByDesc('my_list.added_at')
-                ->limit(20)
-                ->get();
+                ->limit(40)
+                ->get()
+                ->filter(fn (MediaCatalog $item) => $this->canProfileAccessMedia($user, $profile, $item)[0])
+                ->take(20)
+                ->values();
         }
 
-        // 4. Películas recientes
-        $movies = (clone $query)
-            ->where('type', 'Movie')
-            ->orderByDesc('year')
-            ->limit(20)
-            ->get();
+        // 4. Películas recientes (si cuenta con privilegio 'movies')
+        $movies = $permissions['movies']
+            ? (clone $standardQuery)
+                ->where('type', 'Movie')
+                ->orderByDesc('year')
+                ->limit(20)
+                ->get()
+            : collect();
 
-        // 5. Series de TV
-        $series = (clone $query)
-            ->where('type', 'Series')
-            ->orderByDesc('year')
-            ->limit(20)
-            ->get();
+        // 5. Series de TV (si cuenta con privilegio 'series')
+        $series = $permissions['series']
+            ? (clone $standardQuery)
+                ->where('type', 'Series')
+                ->orderByDesc('year')
+                ->limit(20)
+                ->get()
+            : collect();
 
-        // 6. Agrupado por géneros destacados
+        // 6. Catálogo Adultos (+18) exclusivo si el usuario tiene privilegio y el perfil no es Kids
+        $adultItems = $canViewAdult
+            ? (clone $adultQuery)
+                ->orderByDesc('synced_at')
+                ->limit(20)
+                ->get()
+            : collect();
+
+        // 7. Agrupado por géneros destacados (solo sobre catálogo estándar permitido)
         $genresList = ['Acción', 'Animación', 'Comedia', 'Drama', 'Ciencia Ficción'];
         $byGenre = [];
         foreach ($genresList as $genre) {
-            $items = (clone $query)
+            $items = (clone $standardQuery)
                 ->whereJsonContains('genres', $genre)
                 ->limit(12)
                 ->get();
@@ -138,6 +170,11 @@ class StreamController extends Controller
                 'avatar_url' => $profile->avatar_url,
                 'preferences' => $profile->preferences,
             ] : null,
+            'catalog_permissions' => [
+                'movies' => $permissions['movies'],
+                'series' => $permissions['series'],
+                'adult' => $canViewAdult,
+            ],
             'my_list_ids' => $myListIds,
             'data' => [
                 'featured' => $featured,
@@ -145,6 +182,7 @@ class StreamController extends Controller
                 'my_list' => $myList,
                 'movies' => $movies,
                 'series' => $series,
+                'adult' => $adultItems,
                 'genres' => $byGenre,
             ],
         ]);
@@ -159,6 +197,14 @@ class StreamController extends Controller
     public function show(Request $request, string $itemId): JsonResponse
     {
         $user = $request->user();
+
+        if ($user && ! $user->isAccountActive()) {
+            return response()->json([
+                'status' => 'error',
+                'message' => 'Tu cuenta se encuentra suspendida. Contacta al administrador.',
+            ], 403);
+        }
+
         $profileId = $request->header('X-Profile-Id', $request->query('profile_id'));
 
         $profile = null;
@@ -177,14 +223,12 @@ class StreamController extends Controller
             ], 404);
         }
 
-        // Si es perfil kids, validar permiso de edad con la misma lista blanca que home()
-        if ($profile && $profile->is_kids) {
-            if ($media->rating !== null && ! in_array($media->rating, self::KIDS_ALLOWED_RATINGS, true)) {
-                return response()->json([
-                    'status' => 'error',
-                    'message' => 'Contenido bloqueado por el filtro de control parental infantil.',
-                ], 403);
-            }
+        [$allowed, $denyMessage] = $this->canProfileAccessMedia($user, $profile, $media);
+        if (! $allowed) {
+            return response()->json([
+                'status' => 'error',
+                'message' => $denyMessage ?? 'No tienes privilegios para acceder a este contenido.',
+            ], 403);
         }
 
         // Obtener PlaybackInfo dinámico de Jellyfin
@@ -270,17 +314,25 @@ class StreamController extends Controller
                 ->exists();
         }
 
-        // Determinar el siguiente episodio o contenido sugerido para el botón "Siguiente episodio"
+        // Determinar el siguiente episodio o contenido sugerido respetando los privilegios del usuario/perfil
         $nextEpisodeId = $media->metadata['NextEpisodeId'] ?? null;
         $nextItem = null;
         if ($nextEpisodeId) {
-            $nextItem = MediaCatalog::where('jellyfin_item_id', $nextEpisodeId)->first();
+            $candidate = MediaCatalog::where('jellyfin_item_id', $nextEpisodeId)->first();
+            if ($candidate && $candidate->is_adult === $media->is_adult && $this->canProfileAccessMedia($user, $profile, $candidate)[0]) {
+                $nextItem = $candidate;
+            }
         }
         if (! $nextItem) {
-            $nextItem = MediaCatalog::where('jellyfin_item_id', '!=', $itemId)
-                ->where('type', $media->type)
-                ->first()
-                ?? MediaCatalog::where('jellyfin_item_id', '!=', $itemId)->first();
+            $candidates = MediaCatalog::where('jellyfin_item_id', '!=', $itemId)
+                ->where('is_adult', (bool) $media->is_adult)
+                ->orderByRaw('CASE WHEN type = ? THEN 0 ELSE 1 END', [$media->type])
+                ->limit(15)
+                ->get();
+
+            $nextItem = $candidates->first(
+                fn (MediaCatalog $candidate): bool => $this->canProfileAccessMedia($user, $profile, $candidate)[0]
+            );
         }
 
         // Notificar a Jellyfin el inicio de la sesión
@@ -407,5 +459,74 @@ class StreamController extends Controller
                 'jellyfin_sync' => $jellyfinReported,
             ],
         ]);
+    }
+
+    /**
+     * Aplica filtros de privilegios de catálogo y control parental infantil al query estándar (no adulto).
+     *
+     * @param  Builder<MediaCatalog>  $query
+     * @param  array{movies: bool, series: bool, adult: bool}  $permissions
+     */
+    protected function applyStandardCatalogFilters(Builder $query, array $permissions, bool $isKids): void
+    {
+        $allowedTypes = [];
+        if ($permissions['movies']) {
+            $allowedTypes[] = 'Movie';
+        }
+        if ($permissions['series']) {
+            $allowedTypes[] = 'Series';
+        }
+
+        if ($allowedTypes === []) {
+            $query->whereRaw('1 = 0');
+
+            return;
+        }
+
+        $query->whereIn('type', $allowedTypes);
+
+        if ($isKids) {
+            $query->where(function ($q) {
+                $q->whereIn('rating', self::KIDS_ALLOWED_RATINGS)
+                    ->orWhereNull('rating');
+            });
+        }
+    }
+
+    /**
+     * Evalúa si el usuario y el perfil activo tienen permiso para acceder a un ítem del catálogo.
+     *
+     * @return array{0: bool, 1: ?string}
+     */
+    protected function canProfileAccessMedia(?User $user, ?Profile $profile, MediaCatalog $media): array
+    {
+        $permissions = $user ? $user->effectiveCatalogPermissions() : User::DEFAULT_CATALOG_PERMISSIONS;
+        $isKids = $profile ? (bool) $profile->is_kids : false;
+
+        if ($media->is_adult) {
+            if ($isKids) {
+                return [false, 'El contenido para adultos (+18) está bloqueado en perfiles infantiles.'];
+            }
+
+            if (! $permissions['adult']) {
+                return [false, 'Tu cuenta no cuenta con privilegios para acceder al catálogo de adultos (+18).'];
+            }
+
+            return [true, null];
+        }
+
+        if ($media->type === 'Movie' && ! $permissions['movies']) {
+            return [false, 'Tu cuenta no tiene privilegios para acceder al catálogo de películas.'];
+        }
+
+        if ($media->type === 'Series' && ! $permissions['series']) {
+            return [false, 'Tu cuenta no tiene privilegios para acceder al catálogo de series.'];
+        }
+
+        if ($isKids && $media->rating !== null && ! in_array($media->rating, self::KIDS_ALLOWED_RATINGS, true)) {
+            return [false, 'Contenido bloqueado por el filtro de control parental infantil.'];
+        }
+
+        return [true, null];
     }
 }

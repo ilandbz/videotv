@@ -32,14 +32,23 @@
                             loading="lazy"
                         />
 
-                        <!-- Badge tipo Movie / Series -->
-                        <span
-                            class="position-absolute top-0 start-0 m-2 badge"
-                            :class="entry.media.type === 'Series' ? 'bg-primary' : 'bg-danger'"
-                            style="font-size: 0.65rem; letter-spacing: 0.4px;"
-                        >
-                            {{ entry.media.type === 'Series' ? 'SERIE' : 'PELÍCULA' }}
-                        </span>
+                        <!-- Badge tipo Movie / Series / +18 -->
+                        <div class="position-absolute top-0 start-0 m-2 d-flex align-items-center gap-1">
+                            <span
+                                class="badge"
+                                :class="entry.media.type === 'Series' ? 'bg-primary' : 'bg-danger'"
+                                style="font-size: 0.65rem; letter-spacing: 0.4px;"
+                            >
+                                {{ entry.media.type === 'Series' ? 'SERIE' : 'PELÍCULA' }}
+                            </span>
+                            <span
+                                v-if="entry.media.is_adult"
+                                class="badge bg-dark text-danger border border-danger"
+                                style="font-size: 0.65rem; letter-spacing: 0.4px;"
+                            >
+                                +18
+                            </span>
+                        </div>
 
                         <!-- Badge Rating -->
                         <span

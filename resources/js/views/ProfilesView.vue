@@ -7,8 +7,22 @@
                 <span>VIDEOTV</span>
             </router-link>
 
-            <div v-if="authStore.user" class="small text-secondary d-flex align-items-center gap-3">
-                <span><i class="fa-regular fa-user me-1"></i>{{ authStore.user.email }}</span>
+            <div v-if="authStore.user" class="small text-secondary d-flex align-items-center flex-wrap gap-2">
+                <span class="me-1"><i class="fa-regular fa-user me-1"></i>{{ authStore.user.email }}</span>
+                <router-link
+                    v-if="authStore.user.is_admin"
+                    to="/admin/users"
+                    class="btn btn-sm btn-outline-info border-opacity-50"
+                >
+                    <i class="fa-solid fa-user-shield me-1"></i>Usuarios
+                </router-link>
+                <button
+                    type="button"
+                    class="btn btn-sm btn-outline-secondary text-light border-secondary border-opacity-50"
+                    @click="showPasswordModal = true"
+                >
+                    <i class="fa-solid fa-key me-1"></i>Cambiar clave
+                </button>
                 <button
                     type="button"
                     class="btn btn-sm btn-outline-secondary text-light border-secondary border-opacity-50"
@@ -291,6 +305,7 @@
                 </div>
             </div>
         </div>
+        <ChangePasswordModal :show="showPasswordModal" @close="showPasswordModal = false" />
     </div>
 </template>
 
@@ -299,12 +314,14 @@ import { ref, reactive, onMounted } from 'vue';
 import { useRouter } from 'vue-router';
 import { useAuthStore } from '@/stores/authStore';
 import { DarkSwal, Toast } from '@/utils/swal';
+import ChangePasswordModal from '@/components/ChangePasswordModal.vue';
 
 const router = useRouter();
 const authStore = useAuthStore();
 
 const isManageMode = ref(false);
 const showModal = ref(false);
+const showPasswordModal = ref(false);
 const saving = ref(false);
 const editingProfile = ref(null);
 

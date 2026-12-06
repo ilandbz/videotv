@@ -11,6 +11,12 @@ export const useAuthStore = defineStore('auth', () => {
 
     const isAuthenticated = computed(() => !!token.value);
     const canCreateProfile = computed(() => profiles.value.length < 5);
+    const catalogPermissions = computed(() => ({
+        movies: user.value?.catalog_permissions?.movies ?? true,
+        series: user.value?.catalog_permissions?.series ?? true,
+        adult: user.value?.catalog_permissions?.adult ?? false,
+    }));
+    const canViewAdult = computed(() => catalogPermissions.value.adult && !activeProfile.value?.is_kids);
 
     async function login(email, password) {
         loading.value = true;
@@ -28,6 +34,29 @@ export const useAuthStore = defineStore('auth', () => {
         }
     }
 
+    async function refreshUser() {
+        const { data } = await api.get('/auth/user');
+        if (data.user) {
+            user.value = data.user;
+            localStorage.setItem('videotv_user', JSON.stringify(data.user));
+        }
+        if (Array.isArray(data.profiles)) {
+            profiles.value = data.profiles;
+            if (activeProfile.value) {
+                const updated = profiles.value.find((p) => p.id === activeProfile.value.id);
+                if (updated) {
+                    selectProfile(updated);
+                }
+            }
+        }
+        return data;
+    }
+
+    async function changePassword(payload) {
+        const { data } = await api.put('/auth/password', payload);
+        return data;
+    }
+
     async function ensureAuthenticated() {
         if (!token.value) {
             // Auto-login demo permitido únicamente en entorno de desarrollo local
@@ -41,9 +70,9 @@ export const useAuthStore = defineStore('auth', () => {
             return;
         }
 
-        if (profiles.value.length === 0) {
+        if (profiles.value.length === 0 || !user.value?.catalog_permissions) {
             try {
-                await fetchProfiles();
+                await refreshUser();
             } catch (error) {
                 if (error.response?.status === 401) {
                     clearSession();
@@ -143,7 +172,11 @@ export const useAuthStore = defineStore('auth', () => {
         loading,
         isAuthenticated,
         canCreateProfile,
+        catalogPermissions,
+        canViewAdult,
         login,
+        refreshUser,
+        changePassword,
         ensureAuthenticated,
         fetchProfiles,
         createProfile,

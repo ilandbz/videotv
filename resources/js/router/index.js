@@ -4,6 +4,7 @@ import ProfilesView from '@/views/ProfilesView.vue';
 import HomeView from '@/views/HomeView.vue';
 import PlayerView from '@/views/PlayerView.vue';
 import AdminUploadView from '@/views/AdminUploadView.vue';
+import AdminUsersView from '@/views/AdminUsersView.vue';
 
 const routes = [
     {
@@ -35,6 +36,12 @@ const routes = [
         path: '/admin/upload',
         name: 'admin-upload',
         component: AdminUploadView,
+        meta: { requiresAdmin: true },
+    },
+    {
+        path: '/admin/users',
+        name: 'admin-users',
+        component: AdminUsersView,
         meta: { requiresAdmin: true },
     },
 ];

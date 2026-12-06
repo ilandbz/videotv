@@ -1,6 +1,7 @@
 <?php
 
 use App\Http\Controllers\Api\AdminMediaUploadController;
+use App\Http\Controllers\Api\AdminUserController;
 use App\Http\Controllers\Api\AuthController;
 use App\Http\Controllers\Api\ProfileController;
 use App\Http\Controllers\Api\StreamController;
@@ -23,6 +24,7 @@ Route::prefix('auth')->group(function () {
 Route::middleware('auth:sanctum')->group(function () {
     // Usuario y sesión
     Route::get('/auth/user', [AuthController::class, 'user']);
+    Route::put('/auth/password', [AuthController::class, 'changePassword']);
     Route::post('/auth/logout', [AuthController::class, 'logout']);
 
     // Gestión de perfiles estilo Netflix ("¿Quién está viendo ahora?")
@@ -46,9 +48,18 @@ Route::middleware('auth:sanctum')->group(function () {
     // Administración y Carga de Medios a Cloudflare R2 (skill cloud-storage-rclone)
     Route::prefix('admin/media')->middleware('can:manage-media')->group(function () {
         Route::get('/catalog', [AdminMediaUploadController::class, 'catalog']);
+        Route::patch('/catalog/{itemId}', [AdminMediaUploadController::class, 'updateCatalogItem']);
         Route::delete('/catalog/{itemId}', [AdminMediaUploadController::class, 'destroyCatalogItem']);
         Route::post('/presigned-upload-url', [AdminMediaUploadController::class, 'generatePresignedUrl']);
         Route::post('/notify-upload-complete', [AdminMediaUploadController::class, 'notifyUploadComplete']);
         Route::post('/sync-catalog', [AdminMediaUploadController::class, 'syncCatalog']);
+    });
+
+    // Administración de Usuarios y Privilegios de Catálogo
+    Route::prefix('admin/users')->middleware('can:manage-users')->group(function () {
+        Route::get('/', [AdminUserController::class, 'index']);
+        Route::post('/', [AdminUserController::class, 'store']);
+        Route::put('/{id}', [AdminUserController::class, 'update']);
+        Route::delete('/{id}', [AdminUserController::class, 'destroy']);
     });
 });

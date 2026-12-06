@@ -9,7 +9,13 @@ export const useCatalogStore = defineStore('catalog', () => {
     const myList = ref([]);
     const movies = ref([]);
     const series = ref([]);
+    const adult = ref([]);
     const genres = ref([]);
+    const catalogPermissions = ref({
+        movies: true,
+        series: true,
+        adult: false,
+    });
     const myListIds = ref([]);
     const loading = ref(false);
     const activeHeroIndex = ref(0);
@@ -30,7 +36,13 @@ export const useCatalogStore = defineStore('catalog', () => {
             myList.value = payload.my_list || [];
             movies.value = payload.movies || [];
             series.value = payload.series || [];
+            adult.value = payload.adult || [];
             genres.value = payload.genres || [];
+            catalogPermissions.value = data.catalog_permissions || {
+                movies: true,
+                series: true,
+                adult: false,
+            };
             myListIds.value = data.my_list_ids || myList.value.map((i) => i.jellyfin_item_id);
 
             return payload;
@@ -111,7 +123,9 @@ export const useCatalogStore = defineStore('catalog', () => {
         myList,
         movies,
         series,
+        adult,
         genres,
+        catalogPermissions,
         myListIds,
         loading,
         activeHeroIndex,

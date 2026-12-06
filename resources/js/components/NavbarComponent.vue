@@ -17,7 +17,7 @@
                         Inicio
                     </a>
                 </li>
-                <li class="nav-item">
+                <li v-if="catalogStore.catalogPermissions.series" class="nav-item">
                     <a
                         href="#"
                         class="nav-link px-3 py-1 text-white"
@@ -27,7 +27,7 @@
                         Series
                     </a>
                 </li>
-                <li class="nav-item">
+                <li v-if="catalogStore.catalogPermissions.movies" class="nav-item">
                     <a
                         href="#"
                         class="nav-link px-3 py-1 text-white"
@@ -35,6 +35,17 @@
                         @click.prevent="$emit('filter-category', 'Movie')"
                     >
                         Películas
+                    </a>
+                </li>
+                <li v-if="canShowAdultCatalog" class="nav-item">
+                    <a
+                        href="#"
+                        class="nav-link px-3 py-1 text-white d-inline-flex align-items-center gap-1"
+                        :class="{ 'fw-bold text-videotv-red': activeCategory === 'Adult' }"
+                        @click.prevent="$emit('filter-category', 'Adult')"
+                    >
+                        <span>Adultos</span>
+                        <span class="badge bg-danger" style="font-size: 0.62rem;">+18</span>
                     </a>
                 </li>
                 <li class="nav-item">
@@ -144,6 +155,18 @@
                             Subir videos (Admin R2)
                         </router-link>
                     </li>
+                    <li v-if="authStore.user?.is_admin">
+                        <router-link to="/admin/users" class="dropdown-item py-2 small text-info">
+                            <i class="fa-solid fa-user-shield me-2"></i>
+                            Gestionar usuarios (Admin)
+                        </router-link>
+                    </li>
+                    <li>
+                        <a class="dropdown-item py-2 small" href="#" @click.prevent="showPasswordModal = true">
+                            <i class="fa-solid fa-key me-2 text-secondary"></i>
+                            Cambiar contraseña
+                        </a>
+                    </li>
                     <li>
                         <router-link to="/profiles" class="dropdown-item py-2 small">
                             <i class="fa-solid fa-users-gear me-2 text-secondary"></i>
@@ -160,14 +183,17 @@
             </div>
         </div>
     </nav>
+
+    <ChangePasswordModal :show="showPasswordModal" @close="showPasswordModal = false" />
 </template>
 
 <script setup>
-import { ref, onMounted, onUnmounted } from 'vue';
+import { ref, computed, onMounted, onUnmounted } from 'vue';
 import { useRouter } from 'vue-router';
 import { useAuthStore } from '@/stores/authStore';
 import { useCatalogStore } from '@/stores/catalogStore';
 import { DarkSwal, Toast } from '@/utils/swal';
+import ChangePasswordModal from '@/components/ChangePasswordModal.vue';
 
 defineProps({
     activeCategory: {
@@ -186,6 +212,11 @@ const router = useRouter();
 const authStore = useAuthStore();
 const catalogStore = useCatalogStore();
 const isScrolled = ref(false);
+const showPasswordModal = ref(false);
+
+const canShowAdultCatalog = computed(() => {
+    return !!catalogStore.catalogPermissions.adult && !authStore.activeProfile?.is_kids;
+});
 
 function onWindowScroll() {
     isScrolled.value = window.scrollY > 35;

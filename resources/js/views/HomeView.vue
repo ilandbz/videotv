@@ -176,7 +176,38 @@
                         @toggle-list="handleToggleMyList"
                     />
 
-                    <!-- 5. Carruseles por Género -->
+                    <!-- 5. Carrusel 'Adultos (+18)' (solo si la cuenta tiene permiso y no es perfil Kids) -->
+                    <MediaCarouselRow
+                        v-if="(activeCategory === 'all' || activeCategory === 'Adult') && catalogStore.adult.length > 0"
+                        title="Contenido Adultos (+18)"
+                        icon="fa-solid fa-fire-flame-curved"
+                        :items="catalogStore.adult"
+                        @play-media="playMedia"
+                        @select-media="openMediaDetails"
+                        @toggle-list="handleToggleMyList"
+                    />
+
+                    <!-- Mensaje si filtró por Adultos +18 y aún no hay títulos marcados -->
+                    <div
+                        v-if="activeCategory === 'Adult' && catalogStore.adult.length === 0"
+                        class="text-center py-5 mt-5 text-secondary"
+                    >
+                        <i class="fa-solid fa-fire-flame-curved display-4 mb-3 d-block text-videotv-red opacity-75"></i>
+                        <h5>Aún no hay videos en el catálogo Adultos (+18)</h5>
+                        <p class="small">Los administradores pueden subir videos a la biblioteca <code>adult/</code> o marcar títulos existentes como +18.</p>
+                    </div>
+
+                    <!-- Mensaje si el usuario no tiene ningún catálogo disponible -->
+                    <div
+                        v-if="activeCategory === 'all' && !catalogStore.loading && hasNoVisibleCatalog"
+                        class="text-center py-5 mt-5 text-secondary"
+                    >
+                        <i class="fa-solid fa-lock display-4 mb-3 d-block opacity-50"></i>
+                        <h5>Sin catálogos disponibles</h5>
+                        <p class="small">Tu cuenta o perfil actual no tiene títulos habilitados. Contacta al administrador para revisar tus privilegios.</p>
+                    </div>
+
+                    <!-- 6. Carruseles por Género -->
                     <template v-if="activeCategory === 'all'">
                         <MediaCarouselRow
                             v-for="genreGroup in catalogStore.genres"
@@ -204,7 +235,7 @@
 </template>
 
 <script setup>
-import { ref, computed, onMounted } from 'vue';
+import { ref, computed, watch, onMounted } from 'vue';
 import { useRouter } from 'vue-router';
 import { useAuthStore } from '@/stores/authStore';
 import { useCatalogStore } from '@/stores/catalogStore';
@@ -232,10 +263,19 @@ const heroBackdropUrl = computed(() => {
     );
 });
 
+const hasNoVisibleCatalog = computed(() => {
+    return (
+        catalogStore.movies.length === 0 &&
+        catalogStore.series.length === 0 &&
+        catalogStore.adult.length === 0 &&
+        catalogStore.continueWatching.length === 0
+    );
+});
+
 const filteredSearchResults = computed(() => {
     const q = searchQuery.value.trim().toLowerCase();
     if (!q) return [];
-    const all = [...catalogStore.movies, ...catalogStore.series];
+    const all = [...catalogStore.movies, ...catalogStore.series, ...catalogStore.adult];
     const seen = new Set();
     return all.filter((item) => {
         if (seen.has(item.jellyfin_item_id)) return false;
@@ -246,6 +286,19 @@ const filteredSearchResults = computed(() => {
         return titleMatch || overviewMatch || genreMatch;
     });
 });
+
+watch(
+    () => [catalogStore.catalogPermissions.movies, catalogStore.catalogPermissions.series, catalogStore.catalogPermissions.adult],
+    ([canMovies, canSeries, canAdult]) => {
+        if (
+            (activeCategory.value === 'Movie' && !canMovies) ||
+            (activeCategory.value === 'Series' && !canSeries) ||
+            (activeCategory.value === 'Adult' && !canAdult)
+        ) {
+            activeCategory.value = 'all';
+        }
+    }
+);
 
 function playMedia(media) {
     if (!media?.jellyfin_item_id) return;

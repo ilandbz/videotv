@@ -16,6 +16,17 @@ class User extends Authenticatable
     use HasApiTokens, HasFactory, HasUuids, Notifiable;
 
     /**
+     * Permisos de catálogo por defecto para usuarios estándar.
+     *
+     * @var array{movies: bool, series: bool, adult: bool}
+     */
+    public const DEFAULT_CATALOG_PERMISSIONS = [
+        'movies' => true,
+        'series' => true,
+        'adult' => false,
+    ];
+
+    /**
      * The attributes that are mass assignable.
      *
      * @var list<string>
@@ -26,6 +37,7 @@ class User extends Authenticatable
         'password',
         'subscription_status',
         'is_admin',
+        'catalog_permissions',
         'settings',
     ];
 
@@ -50,8 +62,47 @@ class User extends Authenticatable
             'email_verified_at' => 'datetime',
             'password' => 'hashed',
             'is_admin' => 'boolean',
+            'catalog_permissions' => 'array',
             'settings' => 'array',
         ];
+    }
+
+    /**
+     * Devuelve los privilegios efectivos de catálogo normalizados.
+     *
+     * @return array{movies: bool, series: bool, adult: bool}
+     */
+    public function effectiveCatalogPermissions(): array
+    {
+        $defaults = $this->is_admin
+            ? ['movies' => true, 'series' => true, 'adult' => true]
+            : self::DEFAULT_CATALOG_PERMISSIONS;
+
+        $configured = is_array($this->catalog_permissions) ? $this->catalog_permissions : [];
+
+        return [
+            'movies' => array_key_exists('movies', $configured) ? (bool) $configured['movies'] : $defaults['movies'],
+            'series' => array_key_exists('series', $configured) ? (bool) $configured['series'] : $defaults['series'],
+            'adult' => array_key_exists('adult', $configured) ? (bool) $configured['adult'] : $defaults['adult'],
+        ];
+    }
+
+    /**
+     * Verifica si el usuario tiene privilegio para acceder a un catálogo específico.
+     */
+    public function canAccessCatalog(string $catalog): bool
+    {
+        $permissions = $this->effectiveCatalogPermissions();
+
+        return (bool) ($permissions[$catalog] ?? false);
+    }
+
+    /**
+     * Determina si la cuenta del usuario se encuentra activa.
+     */
+    public function isAccountActive(): bool
+    {
+        return ($this->subscription_status ?? 'active') === 'active';
     }
 
     /**

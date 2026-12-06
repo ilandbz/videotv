@@ -27,6 +27,7 @@ class MediaCatalog extends Model
         'rating',
         'genres',
         'type',
+        'is_adult',
         'metadata',
         'synced_at',
     ];
@@ -35,6 +36,7 @@ class MediaCatalog extends Model
     {
         return [
             'genres' => 'array',
+            'is_adult' => 'boolean',
             'metadata' => 'array',
             'synced_at' => 'datetime',
             'year' => 'integer',

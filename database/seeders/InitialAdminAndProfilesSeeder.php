@@ -23,6 +23,11 @@ class InitialAdminAndProfilesSeeder extends Seeder
                 'password' => Hash::make('admin123456'),
                 'subscription_status' => 'active',
                 'is_admin' => true,
+                'catalog_permissions' => [
+                    'movies' => true,
+                    'series' => true,
+                    'adult' => true,
+                ],
                 'settings' => [
                     'theme' => 'dark',
                     'billing_cycle' => 'monthly',

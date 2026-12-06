@@ -33,7 +33,7 @@ class AdminMediaUploadController extends Controller
     public function generatePresignedUrl(Request $request): JsonResponse
     {
         $validated = $request->validate([
-            'type' => ['required', 'string', 'in:movie,show,Movie,Series'],
+            'type' => ['required', 'string', 'in:movie,show,adult,Movie,Series,Adult'],
             'title' => ['required', 'string', 'max:255'],
             'year' => ['required', 'integer', 'min:1900', 'max:2100'],
             'filename' => ['required', 'string', 'max:255'],
@@ -47,9 +47,12 @@ class AdminMediaUploadController extends Controller
             'subtitle_language' => ['nullable', 'string', 'regex:/^[a-zA-Z]{2,3}$/'],
         ]);
 
-        $normalizedType = strtolower($validated['type']) === 'series' || strtolower($validated['type']) === 'show'
-            ? 'show'
-            : 'movie';
+        $rawType = strtolower($validated['type']);
+        $normalizedType = match ($rawType) {
+            'series', 'show' => 'show',
+            'adult' => 'adult',
+            default => 'movie',
+        };
 
         // Sanitizar título eliminando caracteres no válidos para rutas de archivos
         $sanitizedTitle = (string) preg_replace('/[\/\\\\:*?"<>|]/', '', trim($validated['title']));
@@ -63,8 +66,9 @@ class AdminMediaUploadController extends Controller
             : '';
 
         // Construir la ruta de destino según las especificaciones de Jellyfin y Rclone
-        if ($normalizedType === 'movie') {
-            // Estructura: movies/Nombre (Año)/Nombre (Año).ext (o Nombre (Año).es.srt)
+        if ($normalizedType === 'movie' || $normalizedType === 'adult') {
+            $libraryPrefix = $normalizedType === 'adult' ? 'adult' : 'movies';
+            // Estructura: movies|adult/Nombre (Año)/Nombre (Año).ext (o Nombre (Año).es.srt)
             $folderName = "{$sanitizedTitle} ({$year})";
             if ($isSubtitle) {
                 $finalFileName = "{$folderName}{$subtitleSuffix}.{$extension}";
@@ -75,9 +79,10 @@ class AdminMediaUploadController extends Controller
                     : "{$folderName}.{$extension}";
             }
 
-            $targetPath = "movies/{$folderName}/{$finalFileName}";
+            $targetPath = "{$libraryPrefix}/{$folderName}/{$finalFileName}";
         } else {
             // Estructura: shows/Nombre (Año)/Season 01/Nombre - S01E01 - Titulo.ext
+            $libraryPrefix = 'shows';
             $folderName = "{$sanitizedTitle} ({$year})";
             $seasonNumber = str_pad((string) $validated['season'], 2, '0', STR_PAD_LEFT);
             $episodeNumber = str_pad((string) $validated['episode'], 2, '0', STR_PAD_LEFT);
@@ -122,7 +127,7 @@ class AdminMediaUploadController extends Controller
                 ],
                 'expires_at' => now()->addMinutes($expiresMinutes)->toIso8601String(),
                 'jellyfin_spec' => [
-                    'library' => $normalizedType === 'movie' ? 'movies' : 'shows',
+                    'library' => $libraryPrefix,
                     'folder' => $folderName,
                     'file' => $finalFileName,
                 ],
@@ -151,7 +156,7 @@ class AdminMediaUploadController extends Controller
                 ],
                 'expires_at' => now()->addMinutes($expiresMinutes)->toIso8601String(),
                 'jellyfin_spec' => [
-                    'library' => $normalizedType === 'movie' ? 'movies' : 'shows',
+                    'library' => $libraryPrefix,
                     'folder' => $folderName,
                     'file' => $finalFileName,
                 ],
@@ -201,15 +206,17 @@ class AdminMediaUploadController extends Controller
             ->limit(100)
             ->get();
 
-        $moviesCount = MediaCatalog::where('type', 'Movie')->count();
-        $seriesCount = MediaCatalog::where('type', 'Series')->count();
+        $moviesCount = MediaCatalog::where('type', 'Movie')->where('is_adult', false)->count();
+        $seriesCount = MediaCatalog::where('type', 'Series')->where('is_adult', false)->count();
+        $adultCount = MediaCatalog::where('is_adult', true)->count();
 
         return response()->json([
             'status' => 'success',
             'counts' => [
                 'movies' => $moviesCount,
                 'series' => $seriesCount,
-                'total' => $moviesCount + $seriesCount,
+                'adult' => $adultCount,
+                'total' => $moviesCount + $seriesCount + $adultCount,
             ],
             'data' => $items,
         ]);
@@ -244,8 +251,9 @@ class AdminMediaUploadController extends Controller
             ], 502);
         }
 
-        $moviesCount = MediaCatalog::where('type', 'Movie')->count();
-        $seriesCount = MediaCatalog::where('type', 'Series')->count();
+        $moviesCount = MediaCatalog::where('type', 'Movie')->where('is_adult', false)->count();
+        $seriesCount = MediaCatalog::where('type', 'Series')->where('is_adult', false)->count();
+        $adultCount = MediaCatalog::where('is_adult', true)->count();
 
         return response()->json([
             'status' => 'success',
@@ -254,10 +262,54 @@ class AdminMediaUploadController extends Controller
             'counts' => [
                 'movies' => $moviesCount,
                 'series' => $seriesCount,
-                'total' => $moviesCount + $seriesCount,
+                'adult' => $adultCount,
+                'total' => $moviesCount + $seriesCount + $adultCount,
             ],
             'output' => $output,
             'data' => MediaCatalog::orderByDesc('synced_at')->limit(100)->get(),
+        ]);
+    }
+
+    /**
+     * Actualiza atributos administrativos de un ítem del catálogo local (ej. clasificación +18 adultos).
+     *
+     * PATCH /api/admin/media/catalog/{itemId}
+     */
+    public function updateCatalogItem(Request $request, string $itemId): JsonResponse
+    {
+        $item = MediaCatalog::where('jellyfin_item_id', $itemId)->first();
+
+        if (! $item) {
+            return response()->json([
+                'status' => 'error',
+                'message' => 'El contenido indicado no existe en el catálogo local.',
+            ], 404);
+        }
+
+        $validated = $request->validate([
+            'is_adult' => ['required', 'boolean'],
+        ]);
+
+        $item->update([
+            'is_adult' => (bool) $validated['is_adult'],
+        ]);
+
+        $moviesCount = MediaCatalog::where('type', 'Movie')->where('is_adult', false)->count();
+        $seriesCount = MediaCatalog::where('type', 'Series')->where('is_adult', false)->count();
+        $adultCount = MediaCatalog::where('is_adult', true)->count();
+
+        return response()->json([
+            'status' => 'success',
+            'message' => $item->is_adult
+                ? "\"{$item->title}\" marcado como contenido adulto (+18)."
+                : "\"{$item->title}\" movido al catálogo estándar.",
+            'counts' => [
+                'movies' => $moviesCount,
+                'series' => $seriesCount,
+                'adult' => $adultCount,
+                'total' => $moviesCount + $seriesCount + $adultCount,
+            ],
+            'data' => $item->fresh(),
         ]);
     }
 
