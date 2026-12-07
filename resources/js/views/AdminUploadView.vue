@@ -651,11 +651,11 @@
                             Aún no hay videos sincronizados en PostgreSQL.
                         </div>
 
-                        <div v-else class="d-flex flex-column gap-2" style="max-height: 680px; overflow-y: auto;">
+                        <div v-else class="d-flex flex-column gap-2 pe-1" style="max-height: 680px; overflow-y: auto;">
                             <div
                                 v-for="item in catalogItems"
                                 :key="item.jellyfin_item_id"
-                                class="rounded-3 bg-dark border border-secondary border-opacity-25 overflow-hidden"
+                                class="flex-shrink-0 rounded-3 bg-dark border border-secondary border-opacity-25 overflow-hidden"
                             >
                                 <div class="d-flex align-items-center gap-3 p-2">
                                     <img
@@ -783,11 +783,15 @@
                                         No se encontraron archivos de episodios en esta serie.
                                     </div>
 
-                                    <div v-else class="d-flex flex-column gap-1">
+                                    <div
+                                        v-else
+                                        class="d-flex flex-column gap-1 pe-1"
+                                        style="max-height: 340px; overflow-y: auto;"
+                                    >
                                         <div
                                             v-for="ep in catalogSeriesEpisodes[item.jellyfin_item_id].episodes"
                                             :key="ep.key"
-                                            class="d-flex align-items-center justify-content-between gap-2 p-2 rounded-2 bg-dark border"
+                                            class="flex-shrink-0 d-flex align-items-center justify-content-between gap-2 p-2 rounded-2 bg-dark border"
                                             :class="ep.is_duplicate ? 'border-warning border-opacity-50' : 'border-secondary border-opacity-25'"
                                         >
                                             <div class="overflow-hidden flex-grow-1">

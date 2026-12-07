@@ -157,14 +157,14 @@
 
                         <div
                             v-else
-                            class="d-flex flex-column gap-2"
+                            class="d-flex flex-column gap-2 pe-1"
                             style="max-height: 280px; overflow-y: auto;"
                         >
                             <button
                                 v-for="ep in filteredEpisodes"
                                 :key="ep.jellyfin_item_id"
                                 type="button"
-                                class="btn btn-dark text-start border border-secondary border-opacity-25 rounded-3 p-2 px-3 d-flex align-items-center justify-content-between gap-3"
+                                class="flex-shrink-0 btn btn-dark text-start border border-secondary border-opacity-25 rounded-3 p-2 px-3 d-flex align-items-center justify-content-between gap-3"
                                 @click="$emit('play', media, ep)"
                             >
                                 <div class="overflow-hidden">
