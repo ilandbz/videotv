@@ -251,37 +251,109 @@
 
                                     <div
                                         v-if="selectedSeries"
-                                        class="mt-2 p-2 px-3 rounded-3 bg-dark border border-secondary border-opacity-25 d-flex align-items-center gap-3"
+                                        class="mt-2 p-2 px-3 rounded-3 bg-dark border border-secondary border-opacity-25"
                                     >
-                                        <img
-                                            v-if="selectedSeries.poster_url"
-                                            :src="selectedSeries.poster_url"
-                                            :alt="selectedSeries.title"
-                                            class="rounded-2 flex-shrink-0"
-                                            style="width: 36px; height: 50px; object-fit: cover; background: #222;"
-                                        />
-                                        <div
-                                            v-else
-                                            class="rounded-2 flex-shrink-0 bg-primary bg-opacity-25 text-primary d-flex align-items-center justify-content-center"
-                                            style="width: 36px; height: 50px;"
-                                        >
-                                            <i class="fa-solid fa-tv"></i>
-                                        </div>
-                                        <div class="overflow-hidden flex-grow-1">
-                                            <div class="fw-semibold text-white text-truncate small">
-                                                {{ selectedSeries.title }}
-                                                <span v-if="selectedSeries.year" class="text-secondary fw-normal">({{ selectedSeries.year }})</span>
+                                        <div class="d-flex align-items-center gap-3">
+                                            <img
+                                                v-if="selectedSeries.poster_url"
+                                                :src="selectedSeries.poster_url"
+                                                :alt="selectedSeries.title"
+                                                class="rounded-2 flex-shrink-0"
+                                                style="width: 36px; height: 50px; object-fit: cover; background: #222;"
+                                            />
+                                            <div
+                                                v-else
+                                                class="rounded-2 flex-shrink-0 bg-primary bg-opacity-25 text-primary d-flex align-items-center justify-content-center"
+                                                style="width: 36px; height: 50px;"
+                                            >
+                                                <i class="fa-solid fa-tv"></i>
                                             </div>
-                                            <div class="text-secondary text-truncate" style="font-size: 0.75rem;">
-                                                <i class="fa-solid fa-folder text-warning me-1"></i>
-                                                shows/{{ selectedSeries.folder_name }}
-                                                <span
-                                                    v-if="selectedSeries.source === 'r2'"
-                                                    class="badge bg-info bg-opacity-25 text-info ms-1"
-                                                    style="font-size: 0.65rem;"
+                                            <div class="overflow-hidden flex-grow-1">
+                                                <div class="fw-semibold text-white text-truncate small">
+                                                    {{ selectedSeries.title }}
+                                                    <span v-if="selectedSeries.year" class="text-secondary fw-normal">({{ selectedSeries.year }})</span>
+                                                </div>
+                                                <div class="text-secondary text-truncate" style="font-size: 0.75rem;">
+                                                    <i class="fa-solid fa-folder text-warning me-1"></i>
+                                                    shows/{{ selectedSeries.folder_name }}
+                                                    <span
+                                                        v-if="selectedSeries.source === 'r2'"
+                                                        class="badge bg-info bg-opacity-25 text-info ms-1"
+                                                        style="font-size: 0.65rem;"
+                                                    >
+                                                        En R2
+                                                    </span>
+                                                </div>
+                                                <div class="d-flex align-items-center flex-wrap gap-2 mt-1" style="font-size: 0.72rem;">
+                                                    <span v-if="seriesEpisodesState.loading" class="text-secondary">
+                                                        <i class="fa-solid fa-circle-notch fa-spin me-1"></i>Verificando episodios en R2 y Jellyfin...
+                                                    </span>
+                                                    <template v-else>
+                                                        <span class="badge bg-secondary bg-opacity-25 text-light">
+                                                            <i class="fa-solid fa-cloud me-1 text-info"></i>
+                                                            R2: {{ seriesEpisodesState.r2Episodes.length }} ep.
+                                                        </span>
+                                                        <span class="badge bg-secondary bg-opacity-25 text-light">
+                                                            <i class="fa-solid fa-play me-1 text-success"></i>
+                                                            Jellyfin: {{ seriesEpisodesState.jellyfinEpisodes.length }} ep.
+                                                        </span>
+                                                        <button
+                                                            type="button"
+                                                            class="btn btn-link btn-sm p-0 text-secondary text-decoration-none"
+                                                            style="font-size: 0.72rem;"
+                                                            :disabled="seriesEpisodesState.loading || syncingCatalog"
+                                                            @click="fetchSeriesEpisodesInfo(selectedSeries, { applyNext: false })"
+                                                        >
+                                                            <i class="fa-solid fa-rotate me-1"></i>Verificar
+                                                        </button>
+                                                    </template>
+                                                </div>
+                                            </div>
+                                        </div>
+
+                                        <!-- Lista compacta de episodios detectados (verde = indexado en Jellyfin, amarillo = solo en R2) -->
+                                        <div
+                                            v-if="!seriesEpisodesState.loading && mergedSeriesEpisodeBadges.length > 0"
+                                            class="mt-2 pt-2 border-top border-secondary border-opacity-25 d-flex flex-wrap gap-1"
+                                        >
+                                            <span
+                                                v-for="badge in mergedSeriesEpisodeBadges"
+                                                :key="badge.key"
+                                                class="badge"
+                                                :class="badge.indexedInJellyfin ? 'bg-success bg-opacity-25 text-success border border-success border-opacity-25' : 'bg-warning bg-opacity-25 text-warning border border-warning border-opacity-50'"
+                                                :title="badge.tooltip"
+                                                style="font-size: 0.68rem;"
+                                            >
+                                                <i
+                                                    class="fa-solid me-1"
+                                                    :class="badge.indexedInJellyfin ? 'fa-check' : 'fa-clock'"
+                                                ></i>
+                                                {{ badge.label }}
+                                            </span>
+                                        </div>
+
+                                        <!-- Alerta clara si hay archivos en R2 que Jellyfin aún no detecta (ej. caché Rclone --dir-cache-time) -->
+                                        <div
+                                            v-if="!seriesEpisodesState.loading && seriesEpisodesState.pendingR2Episodes.length > 0"
+                                            class="mt-2 p-2 rounded-2 bg-warning bg-opacity-10 border border-warning border-opacity-50 text-warning"
+                                            style="font-size: 0.74rem;"
+                                        >
+                                            <div class="d-flex align-items-start justify-content-between gap-2 flex-wrap">
+                                                <div>
+                                                    <i class="fa-solid fa-triangle-exclamation me-1"></i>
+                                                    <strong>{{ seriesEpisodesState.pendingR2Episodes.length }} archivo(s) ya están en Cloudflare R2</strong>
+                                                    ({{ seriesEpisodesState.pendingR2Episodes.map((e) => e.code || e.filename).join(', ') }}),
+                                                    pero Jellyfin aún no los indexa. Si persiste, revisa que Rclone use <code>--dir-cache-time 30s</code> y vuelve a escanear.
+                                                </div>
+                                                <button
+                                                    type="button"
+                                                    class="btn btn-sm btn-outline-warning py-0 px-2 flex-shrink-0"
+                                                    :disabled="syncingCatalog"
+                                                    @click="rescanSelectedSeries"
                                                 >
-                                                    En R2
-                                                </span>
+                                                    <i class="fa-solid fa-arrows-rotate me-1" :class="{ 'fa-spin': syncingCatalog }"></i>
+                                                    Re-escanear serie
+                                                </button>
                                             </div>
                                         </div>
                                     </div>
@@ -675,6 +747,15 @@ const loadingSeries = ref(false);
 const creatingSeries = ref(false);
 const seriesMode = ref('existing'); // existing | new
 const selectedSeriesId = ref('');
+const seriesEpisodesState = reactive({
+    loading: false,
+    folderName: '',
+    r2Episodes: [],
+    jellyfinEpisodes: [],
+    pendingR2Episodes: [],
+    nextSeason: 1,
+    nextEpisode: 1,
+});
 
 const form = reactive({
     type: 'movie',
@@ -704,6 +785,10 @@ let activeXhr = null;
 let uploadCancelled = false;
 let activeMultipartContext = null;
 let countdownTimerId = null;
+let lastUploadedTargetPath = '';
+let lastUploadedTitle = '';
+let lastUploadedSeriesItemId = null;
+let midCountdownRefreshSent = false;
 
 const stageIcon = computed(() => {
     switch (uploadStage.value) {
@@ -730,6 +815,34 @@ const uploadSpeedLabel = computed(() => {
 const selectedSeries = computed(() => {
     if (!selectedSeriesId.value) return null;
     return availableSeries.value.find((s) => s.id === selectedSeriesId.value) || null;
+});
+
+const mergedSeriesEpisodeBadges = computed(() => {
+    const byCode = new Map();
+
+    for (const ep of seriesEpisodesState.jellyfinEpisodes) {
+        const code = `S${String(ep.season ?? 1).padStart(2, '0')}E${String(ep.episode ?? 1).padStart(2, '0')}`;
+        byCode.set(code, {
+            key: `jf-${ep.jellyfin_item_id || code}`,
+            label: code,
+            indexedInJellyfin: true,
+            tooltip: `Indexado en Jellyfin: ${code} · ${ep.title || 'Episodio'}`,
+        });
+    }
+
+    for (const r2Ep of seriesEpisodesState.r2Episodes) {
+        const code = r2Ep.code || r2Ep.filename;
+        if (!byCode.has(code)) {
+            byCode.set(code, {
+                key: `r2-${r2Ep.path}`,
+                label: r2Ep.code || r2Ep.filename,
+                indexedInJellyfin: false,
+                tooltip: `En Cloudflare R2 (pendiente de indexar en Jellyfin): ${r2Ep.path}`,
+            });
+        }
+    }
+
+    return Array.from(byCode.values()).sort((a, b) => a.label.localeCompare(b.label));
 });
 
 const canSubmitUpload = computed(() => {
@@ -796,12 +909,66 @@ function formatSeriesOptionLabel(series) {
     return `${series.title}${yearPart}${sourcePart}`;
 }
 
-function applySelectedSeries(series) {
+function resetSeriesEpisodesState() {
+    seriesEpisodesState.loading = false;
+    seriesEpisodesState.folderName = '';
+    seriesEpisodesState.r2Episodes = [];
+    seriesEpisodesState.jellyfinEpisodes = [];
+    seriesEpisodesState.pendingR2Episodes = [];
+    seriesEpisodesState.nextSeason = 1;
+    seriesEpisodesState.nextEpisode = 1;
+}
+
+async function fetchSeriesEpisodesInfo(series, options = { applyNext: true }) {
+    if (!series?.folder_name) {
+        resetSeriesEpisodesState();
+        return;
+    }
+
+    const targetFolder = series.folder_name;
+    seriesEpisodesState.loading = true;
+    seriesEpisodesState.folderName = targetFolder;
+
+    try {
+        const { data } = await api.get('/admin/media/series/episodes', {
+            params: {
+                folder_name: targetFolder,
+                ...(series.jellyfin_item_id ? { jellyfin_item_id: series.jellyfin_item_id } : {}),
+            },
+        });
+
+        // Evitar condición de carrera si el admin cambió de serie mientras cargaba
+        if (selectedSeries.value?.folder_name !== targetFolder) {
+            return;
+        }
+
+        const payload = data.data || {};
+        seriesEpisodesState.r2Episodes = Array.isArray(payload.r2_episodes) ? payload.r2_episodes : [];
+        seriesEpisodesState.jellyfinEpisodes = Array.isArray(payload.jellyfin_episodes) ? payload.jellyfin_episodes : [];
+        seriesEpisodesState.pendingR2Episodes = Array.isArray(payload.pending_r2_episodes) ? payload.pending_r2_episodes : [];
+        seriesEpisodesState.nextSeason = Number(payload.next_season) || 1;
+        seriesEpisodesState.nextEpisode = Number(payload.next_episode) || 1;
+
+        if (options.applyNext !== false) {
+            form.season = seriesEpisodesState.nextSeason;
+            form.episode = seriesEpisodesState.nextEpisode;
+        }
+    } catch {
+        // Silencioso: no bloquear el formulario si falla la consulta de diagnóstico
+    } finally {
+        if (seriesEpisodesState.folderName === targetFolder) {
+            seriesEpisodesState.loading = false;
+        }
+    }
+}
+
+function applySelectedSeries(series, options = { preserveEpisode: false }) {
     if (!series) return;
     selectedSeriesId.value = series.id;
     seriesMode.value = 'existing';
     form.title = series.title;
     form.year = series.year || new Date().getFullYear();
+    fetchSeriesEpisodesInfo(series, { applyNext: !options.preserveEpisode });
 }
 
 function upsertAvailableSeries(series) {
@@ -864,8 +1031,11 @@ function selectUploadType(nextType) {
 async function switchToNewSeriesMode() {
     seriesMode.value = 'new';
     selectedSeriesId.value = '';
+    resetSeriesEpisodesState();
     form.title = '';
     form.year = new Date().getFullYear();
+    form.season = 1;
+    form.episode = 1;
     await nextTick();
     newSeriesTitleInputRef.value?.focus();
 }
@@ -911,9 +1081,10 @@ async function fetchAvailableSeries() {
         if (selectedSeriesId.value) {
             const refreshed = list.find((s) => s.id === selectedSeriesId.value);
             if (refreshed) {
-                applySelectedSeries(refreshed);
+                applySelectedSeries(refreshed, { preserveEpisode: true });
             } else {
                 selectedSeriesId.value = '';
+                resetSeriesEpisodesState();
             }
         } else if (form.type === 'show' && seriesMode.value === 'new' && !form.title?.trim()) {
             seriesMode.value = 'existing';
@@ -982,11 +1153,17 @@ function inferMetadataFromFilename(filename) {
     const nameWithoutExt = filename.replace(/\.[^.]+$/, '').trim();
     const keepSelectedSeries = form.type === 'show' && seriesMode.value === 'existing' && Boolean(selectedSeries.value);
 
-    // Detectar patrón de serie con nombre (ej. Breaking.Bad.S01E02.Pilot) o solo S01E02 / 1x02
-    const seriesMatch = nameWithoutExt.match(/^(.+?)[\s._-]+S(\d{1,2})E(\d{1,3})(?:[\s._-]+(.+))?$/i);
+    // Detectar patrón de serie con nombre (ej. Breaking.Bad.S01E02.Pilot o The Mask 1x01 The Terrible Twos)
+    const seriesMatch = nameWithoutExt.match(
+        /^(.+?)[\s._-]+(?:S(\d{1,2})E(\d{1,3})|(\d{1,2})x(\d{1,3}))(?:[\s._-]+(.+))?$/i
+    );
     const bareEpisodeMatch = !seriesMatch
         ? nameWithoutExt.match(/^(?:S(\d{1,2})E(\d{1,3})|(\d{1,2})x(\d{1,3}))(?:[\s._-]+(.+))?$/i)
         : null;
+    const spanishEpisodeMatch =
+        !seriesMatch && !bareEpisodeMatch && keepSelectedSeries
+            ? nameWithoutExt.match(/(?:cap[ií]tulo|cap\.?|episodio|ep\.?)\s*#?(\d{1,3})/i)
+            : null;
 
     const yearMatch = nameWithoutExt.match(/\(?(19\d{2}|20\d{2})\)?/);
     const inferredYear = yearMatch ? parseInt(yearMatch[1], 10) : null;
@@ -994,18 +1171,19 @@ function inferMetadataFromFilename(filename) {
     if (seriesMatch) {
         const inferredTitle = seriesMatch[1].replace(/[._]+/g, ' ').replace(/\(\d{4}\)/, '').trim();
         form.type = 'show';
-        form.season = parseInt(seriesMatch[2], 10);
-        form.episode = parseInt(seriesMatch[3], 10);
-        if (seriesMatch[4]) {
-            form.episodeTitle = seriesMatch[4].replace(/[._]+/g, ' ').trim();
+        form.season = parseInt(seriesMatch[2] || seriesMatch[4], 10);
+        form.episode = parseInt(seriesMatch[3] || seriesMatch[5], 10);
+        if (seriesMatch[6]) {
+            form.episodeTitle = seriesMatch[6].replace(/[._]+/g, ' ').trim();
         }
 
         const existingMatch = findMatchingAvailableSeries(inferredTitle, inferredYear);
         if (existingMatch) {
-            applySelectedSeries(existingMatch);
+            applySelectedSeries(existingMatch, { preserveEpisode: true });
         } else if (!keepSelectedSeries) {
             seriesMode.value = 'new';
             selectedSeriesId.value = '';
+            resetSeriesEpisodesState();
             form.title = inferredTitle;
             if (inferredYear) {
                 form.year = inferredYear;
@@ -1020,6 +1198,11 @@ function inferMetadataFromFilename(filename) {
         if (bareEpisodeMatch[5]) {
             form.episodeTitle = bareEpisodeMatch[5].replace(/[._]+/g, ' ').trim();
         }
+        return;
+    }
+
+    if (spanishEpisodeMatch) {
+        form.episode = parseInt(spanishEpisodeMatch[1], 10);
         return;
     }
 
@@ -1229,6 +1412,29 @@ async function uploadLargeFileMultipart(basePayload, file, videoContentType) {
 async function startUploadFlow() {
     if (!videoFile.value) return;
 
+    // Prevenir sobrescritura accidental si el episodio (Temporada/Episodio) ya existe en R2 o Jellyfin
+    if (form.type === 'show' && seriesMode.value === 'existing' && selectedSeries.value) {
+        const targetCode = `S${String(form.season ?? 1).padStart(2, '0')}E${String(form.episode ?? 1).padStart(2, '0')}`;
+        const alreadyExistsInR2 = seriesEpisodesState.r2Episodes.some((ep) => ep.code === targetCode);
+        const alreadyExistsInJf = seriesEpisodesState.jellyfinEpisodes.some(
+            (ep) => Number(ep.season) === Number(form.season) && Number(ep.episode) === Number(form.episode)
+        );
+
+        if (alreadyExistsInR2 || alreadyExistsInJf) {
+            const confirmOverwrite = await DarkSwal.fire({
+                title: `El episodio ${targetCode} ya existe`,
+                text: `Ya hay un archivo para ${selectedSeries.value.title} (${targetCode}). ¿Deseas reemplazarlo o prefieres cambiar el número de episodio?`,
+                icon: 'warning',
+                showCancelButton: true,
+                confirmButtonText: `Sí, sobrescribir ${targetCode}`,
+                cancelButtonText: 'Cancelar y cambiar número',
+            });
+            if (!confirmOverwrite.isConfirmed) {
+                return;
+            }
+        }
+    }
+
     stopCountdown();
     uploadCancelled = false;
     activeMultipartContext = null;
@@ -1241,6 +1447,11 @@ async function startUploadFlow() {
     uploadSpeedBps.value = 0;
 
     try {
+        const currentSeriesItemId =
+            form.type === 'show' && seriesMode.value === 'existing'
+                ? selectedSeries.value?.jellyfin_item_id || null
+                : null;
+
         const basePayload = {
             type: form.type,
             title: form.title.trim(),
@@ -1293,7 +1504,7 @@ async function startUploadFlow() {
             await putFileWithProgress(subPresign.upload_url, subtitleFile.value, subPresign.headers?.['Content-Type'] || subMime);
         }
 
-        // 3. Notificar finalización a Laravel -> POST /Library/Refresh en Jellyfin
+        // 3. Notificar finalización a Laravel -> POST /Library/Refresh (+ refresco dirigido de la serie)
         if (!alreadyNotifiedJellyfin || subtitleFile.value) {
             uploadProgress.value = 100;
             uploadStage.value = 'notifying';
@@ -1302,8 +1513,14 @@ async function startUploadFlow() {
             await api.post('/admin/media/notify-upload-complete', {
                 target_path: uploadedTargetPath,
                 title: form.title.trim(),
+                ...(currentSeriesItemId ? { series_item_id: currentSeriesItemId } : {}),
             });
         }
+
+        lastUploadedTargetPath = uploadedTargetPath;
+        lastUploadedTitle = form.title.trim();
+        lastUploadedSeriesItemId = currentSeriesItemId;
+        midCountdownRefreshSent = false;
 
         Toast.fire({
             icon: 'success',
@@ -1325,16 +1542,19 @@ async function startUploadFlow() {
                     source: 'r2',
                 };
                 upsertAvailableSeries(newSeriesEntry);
-                applySelectedSeries(newSeriesEntry);
+                applySelectedSeries(newSeriesEntry, { preserveEpisode: true });
             }
             form.episode = (Number(form.episode) || 1) + 1;
             form.episodeTitle = '';
+            if (selectedSeries.value) {
+                fetchSeriesEpisodesInfo(selectedSeries.value, { applyNext: false });
+            }
         }
 
-        // 4. Iniciar cuenta regresiva de 70s para caché Rclone (1m) + escaneo Jellyfin -> sync automático
+        // 4. Iniciar cuenta regresiva de 45s: a los 33s dispara refresco Jellyfin (tras expirar caché Rclone 30s) y a los 45s sincroniza
         clearVideoFile();
         clearSubtitleFile();
-        startAutoSyncCountdown(70);
+        startAutoSyncCountdown(45);
     } catch (error) {
         if (activeMultipartContext) {
             const ctx = activeMultipartContext;
@@ -1375,6 +1595,18 @@ function startAutoSyncCountdown(seconds) {
 
     countdownTimerId = setInterval(async () => {
         autoSyncCountdown.value -= 1;
+
+        // A 12s del final, disparar escaneo en Jellyfin (cuando la caché Rclone ya expiró) para darle tiempo de indexar
+        if (autoSyncCountdown.value === 12 && !midCountdownRefreshSent && lastUploadedTargetPath) {
+            midCountdownRefreshSent = true;
+            stageMessage.value = 'Disparando escaneo en Jellyfin para indexar el nuevo episodio...';
+            api.post('/admin/media/notify-upload-complete', {
+                target_path: lastUploadedTargetPath,
+                title: lastUploadedTitle || null,
+                ...(lastUploadedSeriesItemId ? { series_item_id: lastUploadedSeriesItemId } : {}),
+            }).catch(() => {});
+        }
+
         if (autoSyncCountdown.value <= 0) {
             stopCountdown();
             await triggerImmediateSync();
@@ -1382,15 +1614,25 @@ function startAutoSyncCountdown(seconds) {
     }, 1000);
 }
 
+async function rescanSelectedSeries() {
+    if (!selectedSeries.value) return;
+    await handleSyncCatalog(true, selectedSeries.value.jellyfin_item_id || null);
+}
+
 async function triggerImmediateSync() {
     stopCountdown();
     uploadStage.value = 'syncing';
     stageMessage.value = 'Refrescando Jellyfin y sincronizando catálogo en PostgreSQL...';
 
-    const ok = await handleSyncCatalog(true);
+    const ok = await handleSyncCatalog(true, lastUploadedSeriesItemId);
     if (ok) {
         uploadStage.value = 'done';
-        stageMessage.value = '¡Listo! Catálogo sincronizado. Tu contenido ya está disponible en VideoTV.';
+        if (form.type === 'show' && seriesEpisodesState.pendingR2Episodes.length > 0) {
+            stageMessage.value =
+                'El archivo ya está en Cloudflare R2, pero Jellyfin aún no lo detecta (posible caché Rclone).';
+        } else {
+            stageMessage.value = '¡Listo! Catálogo sincronizado. Tu contenido ya está disponible en VideoTV.';
+        }
     } else {
         uploadStage.value = 'error';
         stageMessage.value = 'La subida a R2 terminó, pero falló la sincronización automática. Intenta sincronizar manualmente.';
@@ -1416,11 +1658,13 @@ async function fetchAdminCatalog() {
     }
 }
 
-async function handleSyncCatalog(refreshJellyfin = true) {
+async function handleSyncCatalog(refreshJellyfin = true, seriesItemId = null) {
     syncingCatalog.value = true;
     try {
+        const targetSeriesId = seriesItemId || selectedSeries.value?.jellyfin_item_id || null;
         const { data } = await api.post('/admin/media/sync-catalog', {
             refresh_jellyfin: refreshJellyfin,
+            ...(targetSeriesId ? { series_item_id: targetSeriesId } : {}),
         });
         catalogItems.value = data.data || [];
         counts.movies = data.counts?.movies ?? 0;
@@ -1428,6 +1672,9 @@ async function handleSyncCatalog(refreshJellyfin = true) {
         counts.adult = data.counts?.adult ?? 0;
         counts.total = data.counts?.total ?? catalogItems.value.length;
         await fetchAvailableSeries();
+        if (selectedSeries.value) {
+            await fetchSeriesEpisodesInfo(selectedSeries.value, { applyNext: false });
+        }
         Toast.fire({
             icon: 'success',
             title: `Catálogo sincronizado (${counts.total} títulos)`,

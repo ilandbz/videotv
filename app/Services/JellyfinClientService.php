@@ -621,4 +621,29 @@ class JellyfinClientService
             return false;
         }
     }
+
+    /**
+     * Dispara un escaneo/refresco dirigido a un ítem específico (ej. una Serie) en Jellyfin.
+     * POST /Items/{itemId}/Refresh
+     */
+    public function refreshItem(string $itemId): bool
+    {
+        try {
+            $query = http_build_query([
+                'Recursive' => 'true',
+                'MetadataRefreshMode' => 'Default',
+                'ImageRefreshMode' => 'Default',
+                'ReplaceAllMetadata' => 'false',
+                'ReplaceAllImages' => 'false',
+            ]);
+
+            $response = $this->client()->post("/Items/{$itemId}/Refresh?{$query}");
+
+            return $response->successful();
+        } catch (\Throwable $e) {
+            Log::warning("[Jellyfin API] Error al disparar POST /Items/{$itemId}/Refresh: {$e->getMessage()}");
+
+            return false;
+        }
+    }
 }

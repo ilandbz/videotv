@@ -365,20 +365,24 @@ class AdminMediaUploadController extends Controller
         $validated = $request->validate([
             'target_path' => ['required', 'string', 'max:500'],
             'title' => ['nullable', 'string', 'max:255'],
+            'series_item_id' => ['nullable', 'string', 'size:32'],
         ]);
 
         $targetPath = $validated['target_path'];
+        $seriesItemId = is_string($validated['series_item_id'] ?? null) ? $validated['series_item_id'] : null;
 
         Log::info("[AdminMediaUpload] Video subido exitosamente a R2 en: {$targetPath}. Notificando a Jellyfin...");
 
-        // Disparar POST /Library/Refresh en Jellyfin
+        // Si corresponde a una serie existente, disparar refresco directo del ítem además de la biblioteca
+        $seriesRefreshed = $seriesItemId !== null ? $this->jellyfin->refreshItem($seriesItemId) : false;
         $jellyfinRefreshed = $this->jellyfin->refreshLibrary();
 
         return response()->json([
             'status' => 'success',
             'message' => 'Carga confirmada. Se solicitó la actualización de la biblioteca a Jellyfin.',
             'target_path' => $targetPath,
-            'jellyfin_refresh_dispatched' => $jellyfinRefreshed,
+            'jellyfin_refresh_dispatched' => $jellyfinRefreshed || $seriesRefreshed,
+            'series_refresh_dispatched' => $seriesRefreshed,
         ]);
     }
 
@@ -393,6 +397,110 @@ class AdminMediaUploadController extends Controller
         return response()->json([
             'status' => 'success',
             'data' => $this->collectAvailableSeries(),
+        ]);
+    }
+
+    /**
+     * Inspecciona los episodios de una serie comparando los archivos reales en Cloudflare R2
+     * con los episodios actualmente indexados en Jellyfin, y calcula el siguiente episodio sugerido.
+     *
+     * GET /api/admin/media/series/episodes
+     */
+    public function seriesEpisodes(Request $request): JsonResponse
+    {
+        $validated = $request->validate([
+            'folder_name' => ['required', 'string', 'max:255'],
+            'jellyfin_item_id' => ['nullable', 'string', 'size:32'],
+        ]);
+
+        $folderName = $this->sanitizePathSegment((string) $validated['folder_name']);
+        if ($folderName === '') {
+            return response()->json([
+                'status' => 'error',
+                'message' => 'Nombre de carpeta de serie inválido.',
+            ], 422);
+        }
+
+        $jellyfinItemId = is_string($validated['jellyfin_item_id'] ?? null) ? $validated['jellyfin_item_id'] : null;
+
+        $r2Episodes = $this->listR2SeriesEpisodes($folderName);
+        $jellyfinEpisodes = [];
+
+        if ($jellyfinItemId !== null) {
+            $rawResponse = $this->jellyfin->getSeriesEpisodes($jellyfinItemId);
+            $rawItems = is_array($rawResponse['Items'] ?? null) ? $rawResponse['Items'] : [];
+
+            foreach ($rawItems as $ep) {
+                $epId = $ep['Id'] ?? null;
+                if (! is_string($epId) || $epId === '') {
+                    continue;
+                }
+
+                $jellyfinEpisodes[] = [
+                    'jellyfin_item_id' => $epId,
+                    'title' => (string) ($ep['Name'] ?? 'Episodio'),
+                    'season' => isset($ep['ParentIndexNumber']) && is_numeric($ep['ParentIndexNumber'])
+                        ? (int) $ep['ParentIndexNumber']
+                        : 1,
+                    'episode' => isset($ep['IndexNumber']) && is_numeric($ep['IndexNumber'])
+                        ? (int) $ep['IndexNumber']
+                        : (count($jellyfinEpisodes) + 1),
+                    'path' => is_string($ep['Path'] ?? null) ? $ep['Path'] : null,
+                ];
+            }
+
+            usort($jellyfinEpisodes, static function (array $a, array $b): int {
+                $seasonCmp = $a['season'] <=> $b['season'];
+
+                return $seasonCmp !== 0 ? $seasonCmp : ($a['episode'] <=> $b['episode']);
+            });
+        }
+
+        $indexedCodes = [];
+        foreach ($jellyfinEpisodes as $ep) {
+            $indexedCodes[sprintf('S%02dE%02d', $ep['season'], $ep['episode'])] = true;
+        }
+
+        $pendingR2Episodes = [];
+        foreach ($r2Episodes as $r2Ep) {
+            $code = $r2Ep['code'];
+            if ($code === null || ! isset($indexedCodes[$code])) {
+                $pendingR2Episodes[] = $r2Ep;
+            }
+        }
+
+        $maxSeason = 0;
+        $maxEpisodeInMaxSeason = 0;
+
+        foreach (array_merge($r2Episodes, $jellyfinEpisodes) as $ep) {
+            $s = $ep['season'] ?? null;
+            $e = $ep['episode'] ?? null;
+            if (! is_int($s) || ! is_int($e)) {
+                continue;
+            }
+
+            if ($s > $maxSeason) {
+                $maxSeason = $s;
+                $maxEpisodeInMaxSeason = $e;
+            } elseif ($s === $maxSeason && $e > $maxEpisodeInMaxSeason) {
+                $maxEpisodeInMaxSeason = $e;
+            }
+        }
+
+        $nextSeason = $maxSeason > 0 ? $maxSeason : 1;
+        $nextEpisode = $maxSeason > 0 ? ($maxEpisodeInMaxSeason + 1) : 1;
+
+        return response()->json([
+            'status' => 'success',
+            'data' => [
+                'folder_name' => $folderName,
+                'jellyfin_item_id' => $jellyfinItemId,
+                'r2_episodes' => $r2Episodes,
+                'jellyfin_episodes' => $jellyfinEpisodes,
+                'pending_r2_episodes' => $pendingR2Episodes,
+                'next_season' => $nextSeason,
+                'next_episode' => $nextEpisode,
+            ],
         ]);
     }
 
@@ -514,10 +622,20 @@ class AdminMediaUploadController extends Controller
      */
     public function syncCatalog(Request $request): JsonResponse
     {
+        $validated = $request->validate([
+            'refresh_jellyfin' => ['nullable', 'boolean'],
+            'force' => ['nullable', 'boolean'],
+            'series_item_id' => ['nullable', 'string', 'size:32'],
+        ]);
+
         $refreshJellyfin = $request->boolean('refresh_jellyfin', false);
+        $seriesItemId = is_string($validated['series_item_id'] ?? null) ? $validated['series_item_id'] : null;
         $jellyfinRefreshed = false;
 
         if ($refreshJellyfin) {
+            if ($seriesItemId !== null) {
+                $this->jellyfin->refreshItem($seriesItemId);
+            }
             $jellyfinRefreshed = $this->jellyfin->refreshLibrary();
         }
 
@@ -881,6 +999,144 @@ class AdminMediaUploadController extends Controller
 
             return [];
         }
+    }
+
+    /**
+     * Lista los archivos de video existentes en Cloudflare R2 dentro de shows/{folderName}/.
+     *
+     * @return list<array{
+     *     path: string,
+     *     filename: string,
+     *     season: ?int,
+     *     episode: ?int,
+     *     code: ?string,
+     *     size: int
+     * }>
+     */
+    protected function listR2SeriesEpisodes(string $folderName): array
+    {
+        $videoExtensions = ['mp4', 'm4v', 'mkv', 'webm', 'mov', 'avi', 'wmv', 'flv', 'mpg', 'mpeg', 'ts', 'm2ts', '3gp', 'ogv', 'divx'];
+        $prefix = "shows/{$folderName}/";
+        $rawObjects = [];
+
+        try {
+            $disk = Storage::disk('r2');
+
+            if (! method_exists($disk, 'getClient')) {
+                foreach ($disk->allFiles("shows/{$folderName}") as $filePath) {
+                    $normalized = str_replace('\\', '/', $filePath);
+                    $rawObjects[] = [
+                        'key' => $normalized,
+                        'size' => (int) $disk->size($filePath),
+                    ];
+                }
+            } elseif (! app()->environment('testing')
+                && ! empty(config('filesystems.disks.r2.endpoint'))
+                && ! empty(config('filesystems.disks.r2.key'))
+            ) {
+                $bucket = config('filesystems.disks.r2.bucket', 'videotv-media');
+
+                /** @var S3Client $s3Client */
+                $s3Client = $disk->getClient();
+
+                $continuationToken = null;
+                $maxPages = 10;
+
+                for ($page = 0; $page < $maxPages; $page++) {
+                    $params = [
+                        'Bucket' => $bucket,
+                        'Prefix' => $prefix,
+                        '@http' => [
+                            'connect_timeout' => 3,
+                            'timeout' => 5,
+                        ],
+                    ];
+
+                    if ($continuationToken !== null) {
+                        $params['ContinuationToken'] = $continuationToken;
+                    }
+
+                    $result = $s3Client->listObjectsV2($params);
+                    $contents = $result['Contents'] ?? [];
+
+                    foreach ($contents as $obj) {
+                        $key = (string) ($obj['Key'] ?? '');
+                        if ($key !== '' && ! str_ends_with($key, '/')) {
+                            $rawObjects[] = [
+                                'key' => $key,
+                                'size' => (int) ($obj['Size'] ?? 0),
+                            ];
+                        }
+                    }
+
+                    if (empty($result['IsTruncated']) || empty($result['NextContinuationToken'])) {
+                        break;
+                    }
+
+                    $continuationToken = (string) $result['NextContinuationToken'];
+                }
+            }
+        } catch (\Throwable $e) {
+            Log::warning("[AdminMediaUpload] No se pudieron listar episodios de {$folderName} en R2: {$e->getMessage()}");
+
+            return [];
+        }
+
+        $episodes = [];
+
+        foreach ($rawObjects as $obj) {
+            $key = $obj['key'];
+            $extension = strtolower(pathinfo($key, PATHINFO_EXTENSION));
+            if (! in_array($extension, $videoExtensions, true)) {
+                continue;
+            }
+
+            $filename = basename($key);
+            $season = null;
+            $episode = null;
+
+            if (preg_match('/S(\d{1,2})E(\d{1,3})/i', $filename, $matches) === 1) {
+                $season = (int) $matches[1];
+                $episode = (int) $matches[2];
+            } elseif (preg_match('/(\d{1,2})x(\d{1,3})/i', $filename, $matches) === 1) {
+                $season = (int) $matches[1];
+                $episode = (int) $matches[2];
+            } elseif (preg_match('#Season\s+(\d{1,2})/#i', $key, $seasonMatch) === 1) {
+                $season = (int) $seasonMatch[1];
+                if (preg_match('/(?:E|Ep\.?|Cap\.?|Capitulo\s*|Episodio\s*)(\d{1,3})/i', $filename, $epMatch) === 1) {
+                    $episode = (int) $epMatch[1];
+                }
+            }
+
+            $code = ($season !== null && $episode !== null)
+                ? sprintf('S%02dE%02d', $season, $episode)
+                : null;
+
+            $episodes[] = [
+                'path' => $key,
+                'filename' => $filename,
+                'season' => $season,
+                'episode' => $episode,
+                'code' => $code,
+                'size' => $obj['size'],
+            ];
+        }
+
+        usort($episodes, static function (array $a, array $b): int {
+            $seasonCmp = ($a['season'] ?? 999) <=> ($b['season'] ?? 999);
+            if ($seasonCmp !== 0) {
+                return $seasonCmp;
+            }
+
+            $epCmp = ($a['episode'] ?? 999) <=> ($b['episode'] ?? 999);
+            if ($epCmp !== 0) {
+                return $epCmp;
+            }
+
+            return strcasecmp($a['filename'], $b['filename']);
+        });
+
+        return $episodes;
     }
 
     /**

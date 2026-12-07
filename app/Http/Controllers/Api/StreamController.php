@@ -288,24 +288,7 @@ class StreamController extends Controller
         $activeEpisode = null;
 
         if ($media->type === 'Series') {
-            $episodesResponse = $this->jellyfin->getSeriesEpisodes($itemId);
-            $rawEpisodes = is_array($episodesResponse['Items'] ?? null) ? $episodesResponse['Items'] : [];
-
-            foreach ($rawEpisodes as $ep) {
-                $epId = $ep['Id'] ?? null;
-                if (! is_string($epId) || $epId === '') {
-                    continue;
-                }
-
-                $episodes[] = [
-                    'jellyfin_item_id' => $epId,
-                    'title' => $ep['Name'] ?? 'Episodio',
-                    'season' => $ep['ParentIndexNumber'] ?? 1,
-                    'episode' => $ep['IndexNumber'] ?? (count($episodes) + 1),
-                    'overview' => $ep['Overview'] ?? null,
-                    'runtime_ticks' => $ep['RunTimeTicks'] ?? null,
-                ];
-            }
+            $episodes = $this->fetchSeriesEpisodes($itemId);
 
             if ($episodes !== []) {
                 $requestedEpisodeId = $request->query('episode_id');
@@ -542,6 +525,113 @@ class StreamController extends Controller
                 ],
             ],
         ]);
+    }
+
+    /**
+     * Devuelve el listado de episodios disponibles de una Serie sin iniciar sesión de reproducción.
+     *
+     * GET /api/stream/{itemId}/episodes
+     */
+    public function episodes(Request $request, string $itemId): JsonResponse
+    {
+        $user = $request->user();
+
+        if ($user && ! $user->isAccountActive()) {
+            return response()->json([
+                'status' => 'error',
+                'message' => 'Tu cuenta se encuentra suspendida. Contacta al administrador.',
+            ], 403);
+        }
+
+        $profileId = $request->header('X-Profile-Id', $request->query('profile_id'));
+
+        $profile = null;
+        if ($profileId && $user) {
+            $profile = $user->profiles()->where('id', $profileId)->first();
+        } elseif ($user) {
+            $profile = $user->profiles()->first();
+        }
+
+        $media = MediaCatalog::where('jellyfin_item_id', $itemId)->first();
+
+        if (! $media) {
+            return response()->json([
+                'status' => 'error',
+                'message' => 'Contenido no encontrado en el catálogo local.',
+            ], 404);
+        }
+
+        [$allowed, $denyMessage] = $this->canProfileAccessMedia($user, $profile, $media);
+        if (! $allowed) {
+            return response()->json([
+                'status' => 'error',
+                'message' => $denyMessage ?? 'No tienes privilegios para acceder a este contenido.',
+            ], 403);
+        }
+
+        $episodes = $media->type === 'Series'
+            ? $this->fetchSeriesEpisodes($itemId)
+            : [];
+
+        return response()->json([
+            'status' => 'success',
+            'data' => [
+                'series_id' => $itemId,
+                'episodes' => $episodes,
+            ],
+        ]);
+    }
+
+    /**
+     * Consulta y ordena los episodios de una serie desde Jellyfin.
+     *
+     * @return list<array{
+     *     jellyfin_item_id: string,
+     *     title: string,
+     *     season: int,
+     *     episode: int,
+     *     overview: ?string,
+     *     runtime_ticks: mixed,
+     *     thumbnail_url: string
+     * }>
+     */
+    protected function fetchSeriesEpisodes(string $seriesId): array
+    {
+        $episodesResponse = $this->jellyfin->getSeriesEpisodes($seriesId);
+        $rawEpisodes = is_array($episodesResponse['Items'] ?? null) ? $episodesResponse['Items'] : [];
+        $episodes = [];
+
+        foreach ($rawEpisodes as $ep) {
+            $epId = $ep['Id'] ?? null;
+            if (! is_string($epId) || $epId === '') {
+                continue;
+            }
+
+            $episodes[] = [
+                'jellyfin_item_id' => $epId,
+                'title' => (string) ($ep['Name'] ?? 'Episodio'),
+                'season' => isset($ep['ParentIndexNumber']) && is_numeric($ep['ParentIndexNumber'])
+                    ? (int) $ep['ParentIndexNumber']
+                    : 1,
+                'episode' => isset($ep['IndexNumber']) && is_numeric($ep['IndexNumber'])
+                    ? (int) $ep['IndexNumber']
+                    : (count($episodes) + 1),
+                'overview' => is_string($ep['Overview'] ?? null) ? $ep['Overview'] : null,
+                'runtime_ticks' => $ep['RunTimeTicks'] ?? null,
+                'thumbnail_url' => $this->jellyfin->getPrimaryImageUrl($epId, ['quality' => 85, 'maxWidth' => 480]),
+            ];
+        }
+
+        usort($episodes, static function (array $a, array $b): int {
+            $seasonCmp = $a['season'] <=> $b['season'];
+            if ($seasonCmp !== 0) {
+                return $seasonCmp;
+            }
+
+            return $a['episode'] <=> $b['episode'];
+        });
+
+        return $episodes;
     }
 
     /**

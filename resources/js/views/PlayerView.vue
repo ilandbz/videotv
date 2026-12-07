@@ -416,7 +416,7 @@
                     <!-- Controles Derecha: Episodios, Calidad, Audio/Subtítulos, Siguiente, Pantalla Completa -->
                     <div class="d-flex align-items-center gap-2">
                         <button
-                            v-if="episodes.length > 1"
+                            v-if="media?.type === 'Series' && episodes.length > 0"
                             type="button"
                             class="player-ctrl-btn d-flex align-items-center gap-2"
                             :class="{ 'text-videotv-red': showEpisodesPopover }"
@@ -424,7 +424,7 @@
                             @click="togglePopover('episodes')"
                         >
                             <i class="fa-solid fa-list-ol"></i>
-                            <span class="small fw-semibold d-none d-lg-inline">Episodios</span>
+                            <span class="small fw-semibold d-none d-lg-inline">Episodios ({{ episodes.length }})</span>
                         </button>
 
                         <button
@@ -1378,16 +1378,19 @@ function destroyHls() {
 }
 
 watch(
-    () => route.params.itemId,
-    (newItemId) => {
+    () => [route.params.itemId, route.query.episode],
+    ([newItemId, newEpisodeId]) => {
         if (newItemId) {
-            initializePlayer(newItemId);
+            initializePlayer(newItemId, {
+                episodeId: typeof newEpisodeId === 'string' && newEpisodeId ? newEpisodeId : null,
+            });
         }
     }
 );
 
 onMounted(() => {
-    initializePlayer(route.params.itemId);
+    const initialEpisodeId = typeof route.query.episode === 'string' && route.query.episode ? route.query.episode : null;
+    initializePlayer(route.params.itemId, { episodeId: initialEpisodeId });
     onUserActivity();
     window.addEventListener('keydown', handleKeydown);
 

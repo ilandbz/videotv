@@ -31,9 +31,9 @@ ExecStart=/usr/bin/rclone mount ${RCLONE_REMOTE} ${MOUNT_DIR} \
     --vfs-read-chunk-size 16M \
     --vfs-read-chunk-size-limit 256M \
     --vfs-read-ahead 32M \
-    --dir-cache-time 72h \
+    --dir-cache-time 30s \
     --buffer-size 32M \
-    --attr-timeout 1m \
+    --attr-timeout 15s \
     --log-level NOTICE \
     --log-file /var/log/rclone-mount.log
 

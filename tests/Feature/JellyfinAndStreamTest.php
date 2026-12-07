@@ -460,4 +460,56 @@ class JellyfinAndStreamTest extends TestCase
 
         $this->assertStringContainsString("/Videos/{$episodeOneId}/master.m3u8", (string) $response->json('data.stream.hls_manifest_url'));
     }
+
+    public function test_episodes_endpoint_lists_sorted_series_episodes_without_starting_playback(): void
+    {
+        $series = MediaCatalog::create([
+            'jellyfin_item_id' => '887766554433221100aabbccddeeff99',
+            'title' => 'Los Tres Chiflados',
+            'year' => 1965,
+            'type' => 'Series',
+            'is_adult' => false,
+            'genres' => ['Comedia'],
+            'metadata' => [],
+            'synced_at' => now(),
+        ]);
+
+        Http::fake([
+            "*/Shows/{$series->jellyfin_item_id}/Episodes*" => Http::response([
+                'Items' => [
+                    [
+                        'Id' => 'ep000000000000000000000000000002',
+                        'Name' => 'Segundo Capítulo',
+                        'ParentIndexNumber' => 1,
+                        'IndexNumber' => 2,
+                        'Overview' => 'Episodio 2',
+                        'RunTimeTicks' => 12000000000,
+                    ],
+                    [
+                        'Id' => 'ep000000000000000000000000000001',
+                        'Name' => 'Primer Capítulo',
+                        'ParentIndexNumber' => 1,
+                        'IndexNumber' => 1,
+                        'Overview' => 'Episodio 1',
+                        'RunTimeTicks' => 11000000000,
+                    ],
+                ],
+            ], 200),
+        ]);
+
+        $response = $this->actingAs($this->user)
+            ->withHeader('X-Profile-Id', $this->adultProfile->id)
+            ->getJson("/api/stream/{$series->jellyfin_item_id}/episodes");
+
+        $response->assertStatus(200)
+            ->assertJsonPath('status', 'success')
+            ->assertJsonCount(2, 'data.episodes')
+            ->assertJsonPath('data.episodes.0.episode', 1)
+            ->assertJsonPath('data.episodes.0.title', 'Primer Capítulo')
+            ->assertJsonPath('data.episodes.1.episode', 2)
+            ->assertJsonPath('data.episodes.1.title', 'Segundo Capítulo');
+
+        Http::assertNotSent(fn ($request) => str_contains($request->url(), 'PlaybackInfo'));
+        Http::assertNotSent(fn ($request) => str_contains($request->url(), 'Sessions/Playing'));
+    }
 }

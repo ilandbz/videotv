@@ -84,6 +84,11 @@ export const useCatalogStore = defineStore('catalog', () => {
         return data.data;
     }
 
+    async function fetchSeriesEpisodes(itemId) {
+        const { data } = await api.get(`/stream/${itemId}/episodes`);
+        return data.data?.episodes || [];
+    }
+
     async function reportProgress({
         jellyfinItemId,
         positionSeconds,
@@ -134,6 +139,7 @@ export const useCatalogStore = defineStore('catalog', () => {
         isInMyList,
         toggleMyList,
         fetchStreamDetails,
+        fetchSeriesEpisodes,
         reportProgress,
         nextHeroSlide,
     };

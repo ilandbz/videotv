@@ -119,6 +119,77 @@
                             </div>
                         </div>
                     </div>
+
+                    <!-- Listado de Episodios para Series -->
+                    <div
+                        v-if="media.type === 'Series'"
+                        class="mt-4 pt-3 border-top border-secondary border-opacity-25"
+                    >
+                        <div class="d-flex align-items-center justify-content-between flex-wrap gap-2 mb-3">
+                            <h5 class="fw-bold text-white mb-0">
+                                <i class="fa-solid fa-list-ol text-videotv-red me-2"></i>
+                                Episodios
+                                <span v-if="!loadingEpisodes" class="badge bg-dark border border-secondary ms-1">
+                                    {{ episodes.length }}
+                                </span>
+                            </h5>
+
+                            <select
+                                v-if="availableSeasons.length > 1"
+                                v-model.number="selectedSeason"
+                                class="form-select form-select-sm bg-dark text-white border-secondary"
+                                style="width: auto;"
+                            >
+                                <option v-for="seasonNum in availableSeasons" :key="seasonNum" :value="seasonNum">
+                                    Temporada {{ seasonNum }}
+                                </option>
+                            </select>
+                        </div>
+
+                        <div v-if="loadingEpisodes" class="text-center py-3 text-secondary small">
+                            <div class="spinner-border spinner-border-sm text-videotv-red me-2"></div>
+                            Cargando episodios desde Jellyfin...
+                        </div>
+
+                        <div v-else-if="filteredEpisodes.length === 0" class="text-secondary small py-2">
+                            Aún no hay episodios indexados en Jellyfin para esta serie.
+                        </div>
+
+                        <div
+                            v-else
+                            class="d-flex flex-column gap-2"
+                            style="max-height: 280px; overflow-y: auto;"
+                        >
+                            <button
+                                v-for="ep in filteredEpisodes"
+                                :key="ep.jellyfin_item_id"
+                                type="button"
+                                class="btn btn-dark text-start border border-secondary border-opacity-25 rounded-3 p-2 px-3 d-flex align-items-center justify-content-between gap-3"
+                                @click="$emit('play', media, ep)"
+                            >
+                                <div class="overflow-hidden">
+                                    <div class="fw-semibold text-white text-truncate">
+                                        <span class="text-videotv-red me-2">T{{ ep.season }}·E{{ ep.episode }}</span>
+                                        <span>{{ ep.title }}</span>
+                                    </div>
+                                    <div v-if="ep.overview" class="small text-secondary text-truncate mt-1">
+                                        {{ ep.overview }}
+                                    </div>
+                                </div>
+                                <div class="d-flex align-items-center gap-2 flex-shrink-0">
+                                    <span v-if="ep.runtime_ticks" class="small text-secondary">
+                                        {{ formatEpisodeRuntime(ep.runtime_ticks) }}
+                                    </span>
+                                    <span
+                                        class="btn btn-sm btn-videotv-red rounded-circle d-inline-flex align-items-center justify-content-center"
+                                        style="width: 30px; height: 30px;"
+                                    >
+                                        <i class="fa-solid fa-play" style="font-size: 0.72rem;"></i>
+                                    </span>
+                                </div>
+                            </button>
+                        </div>
+                    </div>
                 </div>
             </div>
         </div>
@@ -126,7 +197,7 @@
 </template>
 
 <script setup>
-import { computed } from 'vue';
+import { ref, computed, watch } from 'vue';
 import { useCatalogStore } from '@/stores/catalogStore';
 
 const props = defineProps({
@@ -139,6 +210,55 @@ const props = defineProps({
 defineEmits(['close', 'play', 'toggle-list']);
 
 const catalogStore = useCatalogStore();
+const episodes = ref([]);
+const loadingEpisodes = ref(false);
+const selectedSeason = ref(1);
+
+const availableSeasons = computed(() => {
+    const unique = new Set(episodes.value.map((ep) => Number(ep.season) || 1));
+    return Array.from(unique).sort((a, b) => a - b);
+});
+
+const filteredEpisodes = computed(() => {
+    if (availableSeasons.value.length <= 1) {
+        return episodes.value;
+    }
+    return episodes.value.filter((ep) => (Number(ep.season) || 1) === selectedSeason.value);
+});
+
+function formatEpisodeRuntime(ticks) {
+    if (!ticks) return '';
+    const mins = Math.max(1, Math.round(ticks / 600000000));
+    return `${mins} min`;
+}
+
+watch(
+    () => props.media?.jellyfin_item_id,
+    async (itemId) => {
+        episodes.value = [];
+        if (!itemId || props.media?.type !== 'Series') {
+            loadingEpisodes.value = false;
+            return;
+        }
+
+        loadingEpisodes.value = true;
+        try {
+            const list = await catalogStore.fetchSeriesEpisodes(itemId);
+            if (props.media?.jellyfin_item_id !== itemId) return;
+            episodes.value = Array.isArray(list) ? list : [];
+            if (episodes.value.length > 0) {
+                selectedSeason.value = Number(episodes.value[0].season) || 1;
+            }
+        } catch {
+            episodes.value = [];
+        } finally {
+            if (props.media?.jellyfin_item_id === itemId) {
+                loadingEpisodes.value = false;
+            }
+        }
+    },
+    { immediate: true }
+);
 
 const backdropUrl = computed(() => {
     if (!props.media) return '';

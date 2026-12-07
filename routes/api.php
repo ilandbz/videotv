@@ -40,6 +40,7 @@ Route::middleware('auth:sanctum')->group(function () {
     // Streaming y Catálogo VideoTV
     Route::get('/home', [StreamController::class, 'home']);
     Route::get('/stream/home', [StreamController::class, 'home']);
+    Route::get('/stream/{itemId}/episodes', [StreamController::class, 'episodes']);
     Route::get('/stream/{itemId}', [StreamController::class, 'show']);
 
     // Avance y sincronización de progreso de reproducción
@@ -49,6 +50,7 @@ Route::middleware('auth:sanctum')->group(function () {
     Route::prefix('admin/media')->middleware('can:manage-media')->group(function () {
         Route::get('/catalog', [AdminMediaUploadController::class, 'catalog']);
         Route::get('/series', [AdminMediaUploadController::class, 'series']);
+        Route::get('/series/episodes', [AdminMediaUploadController::class, 'seriesEpisodes']);
         Route::post('/series', [AdminMediaUploadController::class, 'storeSeries']);
         Route::patch('/catalog/{itemId}', [AdminMediaUploadController::class, 'updateCatalogItem']);
         Route::delete('/catalog/{itemId}', [AdminMediaUploadController::class, 'destroyCatalogItem']);

@@ -300,9 +300,16 @@ watch(
     }
 );
 
-function playMedia(media) {
+function playMedia(media, episode = null) {
     if (!media?.jellyfin_item_id) return;
     selectedMedia.value = null;
+    if (episode?.jellyfin_item_id) {
+        router.push({
+            path: `/watch/${media.jellyfin_item_id}`,
+            query: { episode: episode.jellyfin_item_id },
+        });
+        return;
+    }
     router.push(`/watch/${media.jellyfin_item_id}`);
 }
 

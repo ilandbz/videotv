@@ -130,6 +130,10 @@ class AdminMediaUploadTest extends TestCase
             ->assertStatus(403);
 
         $this->actingAs($regularUser)
+            ->getJson('/api/admin/media/series/episodes?folder_name=Breaking+Bad+%282008%29')
+            ->assertStatus(403);
+
+        $this->actingAs($regularUser)
             ->postJson('/api/admin/media/series', [
                 'title' => 'Breaking Bad',
                 'year' => 2008,
@@ -352,5 +356,58 @@ class AdminMediaUploadTest extends TestCase
         $presignResponse->assertStatus(200)
             ->assertJsonPath('target_path', 'shows/Dragon Ball Z/Season 01/Dragon Ball Z - S01E02 - El hermano de Goku.mp4')
             ->assertJsonPath('jellyfin_spec.folder', 'Dragon Ball Z');
+    }
+
+    public function test_admin_can_inspect_series_episodes_comparing_r2_files_and_jellyfin_and_trigger_series_refresh(): void
+    {
+        Storage::fake('r2');
+        Storage::disk('r2')->put('shows/Los Tres Chiflados (2026)/Season 01/Los Tres Chiflados - S01E01.mp4', 'video-ep-1');
+        Storage::disk('r2')->put('shows/Los Tres Chiflados (2026)/Season 01/Los Tres Chiflados - S01E02.mp4', 'video-ep-2');
+        Storage::disk('r2')->put('shows/Los Tres Chiflados (2026)/Season 01/Los Tres Chiflados - S01E02.es.srt', 'subtitle');
+
+        $seriesId = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
+
+        Http::fake([
+            "*/Shows/{$seriesId}/Episodes*" => Http::response([
+                'Items' => [
+                    [
+                        'Id' => 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb',
+                        'Name' => 'Episodio 1',
+                        'ParentIndexNumber' => 1,
+                        'IndexNumber' => 1,
+                        'Path' => '/media/shows/Los Tres Chiflados (2026)/Season 01/Los Tres Chiflados - S01E01.mp4',
+                    ],
+                ],
+            ], 200),
+            "*/Items/{$seriesId}/Refresh*" => Http::response([], 204),
+            '*/Library/Refresh*' => Http::response([], 204),
+        ]);
+
+        $response = $this->actingAs($this->user)->getJson('/api/admin/media/series/episodes?'.http_build_query([
+            'folder_name' => 'Los Tres Chiflados (2026)',
+            'jellyfin_item_id' => $seriesId,
+        ]));
+
+        $response->assertStatus(200)
+            ->assertJsonPath('status', 'success')
+            ->assertJsonCount(2, 'data.r2_episodes')
+            ->assertJsonCount(1, 'data.jellyfin_episodes')
+            ->assertJsonCount(1, 'data.pending_r2_episodes')
+            ->assertJsonPath('data.pending_r2_episodes.0.code', 'S01E02')
+            ->assertJsonPath('data.next_season', 1)
+            ->assertJsonPath('data.next_episode', 3);
+
+        $notifyResponse = $this->actingAs($this->user)->postJson('/api/admin/media/notify-upload-complete', [
+            'target_path' => 'shows/Los Tres Chiflados (2026)/Season 01/Los Tres Chiflados - S01E02.mp4',
+            'title' => 'Los Tres Chiflados',
+            'series_item_id' => $seriesId,
+        ]);
+
+        $notifyResponse->assertStatus(200)
+            ->assertJsonPath('jellyfin_refresh_dispatched', true)
+            ->assertJsonPath('series_refresh_dispatched', true);
+
+        Http::assertSent(fn ($request) => str_contains($request->url(), "/Items/{$seriesId}/Refresh"));
+        Http::assertSent(fn ($request) => str_contains($request->url(), '/Library/Refresh'));
     }
 }
