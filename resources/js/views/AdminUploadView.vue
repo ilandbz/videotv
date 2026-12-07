@@ -65,7 +65,7 @@
                                 class="btn py-2 fw-semibold"
                                 :class="form.type === 'movie' ? 'btn-videotv-red' : 'btn-dark border-secondary border-opacity-50 text-secondary'"
                                 :disabled="uploading"
-                                @click="form.type = 'movie'"
+                                @click="selectUploadType('movie')"
                             >
                                 <i class="fa-solid fa-clapperboard me-2"></i>Película (movies/)
                             </button>
@@ -74,7 +74,7 @@
                                 class="btn py-2 fw-semibold"
                                 :class="form.type === 'show' ? 'btn-videotv-red' : 'btn-dark border-secondary border-opacity-50 text-secondary'"
                                 :disabled="uploading"
-                                @click="form.type = 'show'"
+                                @click="selectUploadType('show')"
                             >
                                 <i class="fa-solid fa-tv me-2"></i>Serie (shows/)
                             </button>
@@ -83,7 +83,7 @@
                                 class="btn py-2 fw-semibold"
                                 :class="form.type === 'adult' ? 'btn-videotv-red' : 'btn-dark border-secondary border-opacity-50 text-secondary'"
                                 :disabled="uploading"
-                                @click="form.type = 'adult'"
+                                @click="selectUploadType('adult')"
                             >
                                 <i class="fa-solid fa-fire-flame-curved me-2"></i>Adultos +18 (adult/)
                             </button>
@@ -151,22 +151,20 @@
                             </div>
 
                             <!-- Metadatos para la estructura de Jellyfin -->
-                            <div class="row g-3 mb-3">
+                            <div v-if="form.type !== 'show'" class="row g-3 mb-3">
                                 <div class="col-md-8">
                                     <label class="form-label small text-secondary">
                                         {{
-                                            form.type === 'show'
-                                                ? 'Nombre de la Serie'
-                                                : form.type === 'adult'
-                                                    ? 'Título del Video Adultos (+18)'
-                                                    : 'Título de la Película'
+                                            form.type === 'adult'
+                                                ? 'Título del Video Adultos (+18)'
+                                                : 'Título de la Película'
                                         }}
                                     </label>
                                     <input
                                         v-model="form.title"
                                         type="text"
                                         class="form-control bg-dark text-white border-secondary border-opacity-50"
-                                        :placeholder="form.type === 'movie' ? 'Ej: Días de Santiago' : 'Ej: Breaking Bad'"
+                                        placeholder="Ej: Días de Santiago"
                                         :disabled="uploading"
                                         required
                                     />
@@ -184,6 +182,164 @@
                                         :disabled="uploading"
                                         required
                                     />
+                                </div>
+                            </div>
+
+                            <!-- Selector de Series disponibles o Creación de nueva serie -->
+                            <div v-else class="mb-3">
+                                <div class="d-flex align-items-center justify-content-between flex-wrap gap-2 mb-2">
+                                    <label class="form-label small text-secondary mb-0">
+                                        <i class="fa-solid fa-tv text-videotv-red me-1"></i>
+                                        {{ seriesMode === 'existing' ? 'Serie disponible' : 'Nueva serie' }}
+                                        <span v-if="availableSeries.length > 0" class="badge bg-secondary bg-opacity-25 text-light ms-1">
+                                            {{ availableSeries.length }}
+                                        </span>
+                                    </label>
+
+                                    <div class="d-flex align-items-center gap-2">
+                                        <button
+                                            v-if="seriesMode === 'existing'"
+                                            type="button"
+                                            class="btn btn-sm btn-outline-danger py-1 px-2"
+                                            :disabled="uploading || creatingSeries"
+                                            @click="switchToNewSeriesMode"
+                                        >
+                                            <i class="fa-solid fa-plus me-1"></i>Nueva serie
+                                        </button>
+                                        <button
+                                            v-else-if="availableSeries.length > 0"
+                                            type="button"
+                                            class="btn btn-sm btn-outline-light py-1 px-2"
+                                            :disabled="uploading || creatingSeries"
+                                            @click="switchToExistingSeriesMode"
+                                        >
+                                            <i class="fa-solid fa-list me-1"></i>Elegir existente
+                                        </button>
+                                        <button
+                                            type="button"
+                                            class="btn btn-sm btn-dark border-secondary border-opacity-50 py-1 px-2"
+                                            title="Actualizar series disponibles"
+                                            :disabled="uploading || loadingSeries"
+                                            @click="fetchAvailableSeries"
+                                        >
+                                            <i class="fa-solid fa-rotate" :class="{ 'fa-spin': loadingSeries }"></i>
+                                        </button>
+                                    </div>
+                                </div>
+
+                                <!-- Modo 1: Seleccionar una serie existente -->
+                                <template v-if="seriesMode === 'existing'">
+                                    <select
+                                        :value="selectedSeriesId"
+                                        class="form-select bg-dark text-white border-secondary border-opacity-50"
+                                        :disabled="uploading || loadingSeries"
+                                        required
+                                        @change="onSeriesSelectChange"
+                                    >
+                                        <option value="" disabled>
+                                            {{ loadingSeries ? 'Cargando series disponibles...' : '-- Selecciona una serie disponible --' }}
+                                        </option>
+                                        <option
+                                            v-for="series in availableSeries"
+                                            :key="series.id"
+                                            :value="series.id"
+                                        >
+                                            {{ formatSeriesOptionLabel(series) }}
+                                        </option>
+                                        <option value="__create_new__">+ Crear nueva serie...</option>
+                                    </select>
+
+                                    <div
+                                        v-if="selectedSeries"
+                                        class="mt-2 p-2 px-3 rounded-3 bg-dark border border-secondary border-opacity-25 d-flex align-items-center gap-3"
+                                    >
+                                        <img
+                                            v-if="selectedSeries.poster_url"
+                                            :src="selectedSeries.poster_url"
+                                            :alt="selectedSeries.title"
+                                            class="rounded-2 flex-shrink-0"
+                                            style="width: 36px; height: 50px; object-fit: cover; background: #222;"
+                                        />
+                                        <div
+                                            v-else
+                                            class="rounded-2 flex-shrink-0 bg-primary bg-opacity-25 text-primary d-flex align-items-center justify-content-center"
+                                            style="width: 36px; height: 50px;"
+                                        >
+                                            <i class="fa-solid fa-tv"></i>
+                                        </div>
+                                        <div class="overflow-hidden flex-grow-1">
+                                            <div class="fw-semibold text-white text-truncate small">
+                                                {{ selectedSeries.title }}
+                                                <span v-if="selectedSeries.year" class="text-secondary fw-normal">({{ selectedSeries.year }})</span>
+                                            </div>
+                                            <div class="text-secondary text-truncate" style="font-size: 0.75rem;">
+                                                <i class="fa-solid fa-folder text-warning me-1"></i>
+                                                shows/{{ selectedSeries.folder_name }}
+                                                <span
+                                                    v-if="selectedSeries.source === 'r2'"
+                                                    class="badge bg-info bg-opacity-25 text-info ms-1"
+                                                    style="font-size: 0.65rem;"
+                                                >
+                                                    En R2
+                                                </span>
+                                            </div>
+                                        </div>
+                                    </div>
+                                </template>
+
+                                <!-- Modo 2: Crear una nueva serie -->
+                                <div v-else class="p-3 rounded-3 bg-dark border border-danger border-opacity-25">
+                                    <div v-if="!loadingSeries && availableSeries.length === 0" class="small text-secondary mb-2">
+                                        <i class="fa-solid fa-circle-info text-info me-1"></i>
+                                        No hay series disponibles todavía. Crea la primera serie aquí abajo.
+                                    </div>
+
+                                    <div class="row g-3">
+                                        <div class="col-md-8">
+                                            <label class="form-label small text-secondary">Nombre de la nueva serie</label>
+                                            <input
+                                                ref="newSeriesTitleInputRef"
+                                                v-model="form.title"
+                                                type="text"
+                                                class="form-control bg-black text-white border-secondary border-opacity-50"
+                                                placeholder="Ej: Breaking Bad"
+                                                :disabled="uploading || creatingSeries"
+                                                required
+                                            />
+                                        </div>
+
+                                        <div class="col-md-4">
+                                            <label class="form-label small text-secondary">Año de estreno</label>
+                                            <input
+                                                v-model.number="form.year"
+                                                type="number"
+                                                min="1900"
+                                                max="2100"
+                                                class="form-control bg-black text-white border-secondary border-opacity-50"
+                                                placeholder="2026"
+                                                :disabled="uploading || creatingSeries"
+                                                required
+                                            />
+                                        </div>
+                                    </div>
+
+                                    <div class="d-flex align-items-center justify-content-between flex-wrap gap-2 mt-3 pt-2 border-top border-secondary border-opacity-25">
+                                        <span class="small text-secondary" style="font-size: 0.76rem;">
+                                            Puedes crearla ahora en R2 o subir directamente el episodio.
+                                        </span>
+                                        <button
+                                            type="button"
+                                            class="btn btn-sm btn-videotv-red"
+                                            :disabled="uploading || creatingSeries || !form.title?.trim() || !form.year"
+                                            @click="createNewSeries"
+                                        >
+                                            <i
+                                                class="fa-solid me-1"
+                                                :class="creatingSeries ? 'fa-circle-notch fa-spin' : 'fa-folder-plus'"
+                                            ></i>
+                                            {{ creatingSeries ? 'Creando serie...' : 'Crear y seleccionar serie' }}
+                                        </button>
+                                    </div>
                                 </div>
                             </div>
 
@@ -351,7 +507,7 @@
                             <button
                                 type="submit"
                                 class="btn btn-videotv-red btn-lg w-100 py-3 fw-bold"
-                                :disabled="uploading || !videoFile || !form.title"
+                                :disabled="uploading || !canSubmitUpload"
                             >
                                 <span v-if="uploading">
                                     <i class="fa-solid fa-circle-notch fa-spin me-2"></i>
@@ -494,7 +650,7 @@
 </template>
 
 <script setup>
-import { ref, reactive, computed, onMounted, onBeforeUnmount } from 'vue';
+import { ref, reactive, computed, nextTick, onMounted, onBeforeUnmount } from 'vue';
 import { useRouter } from 'vue-router';
 import api from '@/services/api';
 import { useAuthStore } from '@/stores/authStore';
@@ -508,10 +664,17 @@ const authStore = useAuthStore();
 
 const videoInputRef = ref(null);
 const subtitleInputRef = ref(null);
+const newSeriesTitleInputRef = ref(null);
 
 const isDraggingVideo = ref(false);
 const videoFile = ref(null);
 const subtitleFile = ref(null);
+
+const availableSeries = ref([]);
+const loadingSeries = ref(false);
+const creatingSeries = ref(false);
+const seriesMode = ref('existing'); // existing | new
+const selectedSeriesId = ref('');
 
 const form = reactive({
     type: 'movie',
@@ -564,6 +727,19 @@ const uploadSpeedLabel = computed(() => {
     return `${mbps.toFixed(1)} MB/s · ~${etaText} restantes`;
 });
 
+const selectedSeries = computed(() => {
+    if (!selectedSeriesId.value) return null;
+    return availableSeries.value.find((s) => s.id === selectedSeriesId.value) || null;
+});
+
+const canSubmitUpload = computed(() => {
+    if (!videoFile.value || !form.title?.trim() || !form.year) return false;
+    if (form.type === 'show' && seriesMode.value === 'existing' && !selectedSeries.value) {
+        return false;
+    }
+    return true;
+});
+
 const sanitizedTitle = computed(() => {
     return (form.title || 'Titulo').trim().replace(/[\/\\:*?"<>|]/g, '');
 });
@@ -589,10 +765,14 @@ const previewTargetPath = computed(() => {
     if (form.type === 'adult') {
         return `adult/${title} (${year})/${title} (${year}).${videoExtension.value}`;
     }
+    const folderName =
+        seriesMode.value === 'existing' && selectedSeries.value?.folder_name
+            ? selectedSeries.value.folder_name
+            : `${title} (${year})`;
     const s = String(form.season ?? 1).padStart(2, '0');
     const e = String(form.episode ?? 1).padStart(2, '0');
     const ep = form.episodeTitle?.trim() ? ` - ${form.episodeTitle.trim()}` : '';
-    return `shows/${title} (${year})/Season ${s}/${title} - S${s}E${e}${ep}.${videoExtension.value}`;
+    return `shows/${folderName}/Season ${s}/${title} - S${s}E${e}${ep}.${videoExtension.value}`;
 });
 
 const previewSubtitlePath = computed(() => {
@@ -610,36 +790,266 @@ function formatBytes(bytes) {
     return `${(bytes / Math.pow(1024, i)).toFixed(i >= 2 ? 2 : 0)} ${units[i]}`;
 }
 
+function formatSeriesOptionLabel(series) {
+    const yearPart = series.year ? ` (${series.year})` : '';
+    const sourcePart = series.source === 'r2' ? ' · En R2' : '';
+    return `${series.title}${yearPart}${sourcePart}`;
+}
+
+function applySelectedSeries(series) {
+    if (!series) return;
+    selectedSeriesId.value = series.id;
+    seriesMode.value = 'existing';
+    form.title = series.title;
+    form.year = series.year || new Date().getFullYear();
+}
+
+function upsertAvailableSeries(series) {
+    if (!series?.id) return;
+    const key = series.folder_name?.toLowerCase();
+    const index = availableSeries.value.findIndex(
+        (item) => item.id === series.id || (key && item.folder_name?.toLowerCase() === key)
+    );
+    if (index >= 0) {
+        availableSeries.value[index] = { ...availableSeries.value[index], ...series };
+    } else {
+        availableSeries.value.push(series);
+    }
+    availableSeries.value.sort((a, b) => a.title.localeCompare(b.title, 'es', { sensitivity: 'base' }));
+}
+
+function findMatchingAvailableSeries(title, year = null) {
+    const normalized = (title || '').trim().toLowerCase();
+    if (!normalized) return null;
+
+    const exactMatches = availableSeries.value.filter(
+        (s) => s.title.trim().toLowerCase() === normalized
+    );
+    if (exactMatches.length === 0) return null;
+    if (year) {
+        const yearMatch = exactMatches.find((s) => Number(s.year) === Number(year));
+        if (yearMatch) return yearMatch;
+    }
+    return exactMatches[0];
+}
+
+function selectUploadType(nextType) {
+    if (form.type === nextType) return;
+    const prevType = form.type;
+    form.type = nextType;
+
+    if (nextType === 'show') {
+        if (availableSeries.value.length === 0) {
+            seriesMode.value = 'new';
+            selectedSeriesId.value = '';
+        } else if (selectedSeries.value) {
+            applySelectedSeries(selectedSeries.value);
+        } else {
+            const matched = findMatchingAvailableSeries(form.title, form.year);
+            if (matched) {
+                applySelectedSeries(matched);
+            } else {
+                seriesMode.value = 'existing';
+                selectedSeriesId.value = '';
+                form.title = '';
+            }
+        }
+    } else if (prevType === 'show') {
+        if (selectedSeries.value && form.title === selectedSeries.value.title) {
+            form.title = '';
+        }
+    }
+}
+
+async function switchToNewSeriesMode() {
+    seriesMode.value = 'new';
+    selectedSeriesId.value = '';
+    form.title = '';
+    form.year = new Date().getFullYear();
+    await nextTick();
+    newSeriesTitleInputRef.value?.focus();
+}
+
+function switchToExistingSeriesMode() {
+    if (availableSeries.value.length === 0) return;
+    seriesMode.value = 'existing';
+    if (selectedSeries.value) {
+        applySelectedSeries(selectedSeries.value);
+    } else {
+        form.title = '';
+    }
+}
+
+async function onSeriesSelectChange(event) {
+    const value = event.target.value;
+    if (value === '__create_new__') {
+        await switchToNewSeriesMode();
+        return;
+    }
+    const found = availableSeries.value.find((s) => s.id === value);
+    if (found) {
+        applySelectedSeries(found);
+    } else {
+        selectedSeriesId.value = '';
+        form.title = '';
+    }
+}
+
+async function fetchAvailableSeries() {
+    loadingSeries.value = true;
+    try {
+        const { data } = await api.get('/admin/media/series');
+        const list = Array.isArray(data.data) ? data.data : [];
+        availableSeries.value = list;
+
+        if (list.length === 0) {
+            seriesMode.value = 'new';
+            selectedSeriesId.value = '';
+            return;
+        }
+
+        if (selectedSeriesId.value) {
+            const refreshed = list.find((s) => s.id === selectedSeriesId.value);
+            if (refreshed) {
+                applySelectedSeries(refreshed);
+            } else {
+                selectedSeriesId.value = '';
+            }
+        } else if (form.type === 'show' && seriesMode.value === 'new' && !form.title?.trim()) {
+            seriesMode.value = 'existing';
+        }
+    } catch {
+        // Fallback silencioso a las series del catálogo ya cargado
+        if (availableSeries.value.length === 0 && catalogItems.value.length > 0) {
+            availableSeries.value = catalogItems.value
+                .filter((item) => item.type === 'Series')
+                .map((item) => {
+                    const sanitized = (item.title || '').trim().replace(/[\/\\:*?"<>|]/g, '');
+                    const folderName = item.year ? `${sanitized} (${item.year})` : sanitized;
+                    return {
+                        id: `shows/${folderName}`,
+                        jellyfin_item_id: item.jellyfin_item_id,
+                        title: item.title,
+                        year: item.year,
+                        folder_name: folderName,
+                        poster_url: item.metadata?.PrimaryImageUrl || item.metadata?.BackdropImageUrl || null,
+                        is_adult: !!item.is_adult,
+                        source: 'catalog',
+                    };
+                });
+        }
+        if (availableSeries.value.length === 0) {
+            seriesMode.value = 'new';
+        }
+    } finally {
+        loadingSeries.value = false;
+    }
+}
+
+async function createNewSeries() {
+    const cleanTitle = (form.title || '').trim();
+    const year = Number(form.year);
+
+    if (!cleanTitle || !year) {
+        Toast.fire({ icon: 'warning', title: 'Ingresa el nombre y el año de estreno de la serie.' });
+        return;
+    }
+
+    creatingSeries.value = true;
+    try {
+        const { data } = await api.post('/admin/media/series', {
+            title: cleanTitle,
+            year,
+        });
+        const created = data.data;
+        if (created) {
+            upsertAvailableSeries(created);
+            applySelectedSeries(created);
+        }
+        Toast.fire({
+            icon: 'success',
+            title: data.message || `Serie "${cleanTitle}" creada y seleccionada.`,
+        });
+    } catch (error) {
+        const msg = error.response?.data?.message || 'No se pudo crear la serie en Cloudflare R2.';
+        DarkSwal.fire('Error al crear serie', msg, 'error');
+    } finally {
+        creatingSeries.value = false;
+    }
+}
+
 function inferMetadataFromFilename(filename) {
     const nameWithoutExt = filename.replace(/\.[^.]+$/, '').trim();
+    const keepSelectedSeries = form.type === 'show' && seriesMode.value === 'existing' && Boolean(selectedSeries.value);
 
-    // Detectar patrón de serie S01E02
+    // Detectar patrón de serie con nombre (ej. Breaking.Bad.S01E02.Pilot) o solo S01E02 / 1x02
     const seriesMatch = nameWithoutExt.match(/^(.+?)[\s._-]+S(\d{1,2})E(\d{1,3})(?:[\s._-]+(.+))?$/i);
+    const bareEpisodeMatch = !seriesMatch
+        ? nameWithoutExt.match(/^(?:S(\d{1,2})E(\d{1,3})|(\d{1,2})x(\d{1,3}))(?:[\s._-]+(.+))?$/i)
+        : null;
+
+    const yearMatch = nameWithoutExt.match(/\(?(19\d{2}|20\d{2})\)?/);
+    const inferredYear = yearMatch ? parseInt(yearMatch[1], 10) : null;
+
     if (seriesMatch) {
+        const inferredTitle = seriesMatch[1].replace(/[._]+/g, ' ').replace(/\(\d{4}\)/, '').trim();
         form.type = 'show';
-        form.title = seriesMatch[1].replace(/[._]+/g, ' ').replace(/\(\d{4}\)/, '').trim();
         form.season = parseInt(seriesMatch[2], 10);
         form.episode = parseInt(seriesMatch[3], 10);
         if (seriesMatch[4]) {
             form.episodeTitle = seriesMatch[4].replace(/[._]+/g, ' ').trim();
         }
+
+        const existingMatch = findMatchingAvailableSeries(inferredTitle, inferredYear);
+        if (existingMatch) {
+            applySelectedSeries(existingMatch);
+        } else if (!keepSelectedSeries) {
+            seriesMode.value = 'new';
+            selectedSeriesId.value = '';
+            form.title = inferredTitle;
+            if (inferredYear) {
+                form.year = inferredYear;
+            }
+        }
+        return;
     }
 
-    // Detectar año (ej. (2004) o 2010)
-    const yearMatch = nameWithoutExt.match(/\(?(19\d{2}|20\d{2})\)?/);
-    if (yearMatch) {
-        form.year = parseInt(yearMatch[1], 10);
+    if (bareEpisodeMatch && form.type === 'show') {
+        form.season = parseInt(bareEpisodeMatch[1] || bareEpisodeMatch[3], 10);
+        form.episode = parseInt(bareEpisodeMatch[2] || bareEpisodeMatch[4], 10);
+        if (bareEpisodeMatch[5]) {
+            form.episodeTitle = bareEpisodeMatch[5].replace(/[._]+/g, ' ').trim();
+        }
+        return;
     }
 
-    if (!seriesMatch) {
-        const cleanedTitle = nameWithoutExt
-            .replace(/\(?(19\d{2}|20\d{2})\)?/g, '')
-            .replace(/pel[ií]cula\s*completa/gi, '')
-            .replace(/[-_]+/g, ' ')
-            .replace(/\s+/g, ' ')
-            .trim();
+    // Si ya hay una serie seleccionada en la pestaña Serie, no sobrescribir el título/año con el nombre del archivo
+    if (keepSelectedSeries) {
+        return;
+    }
 
-        if (cleanedTitle) {
+    if (inferredYear) {
+        form.year = inferredYear;
+    }
+
+    const cleanedTitle = nameWithoutExt
+        .replace(/\(?(19\d{2}|20\d{2})\)?/g, '')
+        .replace(/pel[ií]cula\s*completa/gi, '')
+        .replace(/[-_]+/g, ' ')
+        .replace(/\s+/g, ' ')
+        .trim();
+
+    if (cleanedTitle) {
+        if (form.type === 'show') {
+            const existingMatch = findMatchingAvailableSeries(cleanedTitle, inferredYear);
+            if (existingMatch) {
+                applySelectedSeries(existingMatch);
+            } else {
+                seriesMode.value = 'new';
+                selectedSeriesId.value = '';
+                form.title = cleanedTitle;
+            }
+        } else {
             form.title = cleanedTitle;
         }
     }
@@ -841,6 +1251,8 @@ async function startUploadFlow() {
                       season: Number(form.season),
                       episode: Number(form.episode),
                       episode_title: form.episodeTitle?.trim() || null,
+                      series_folder:
+                          seriesMode.value === 'existing' ? selectedSeries.value?.folder_name || null : null,
                   }
                 : {}),
         };
@@ -897,6 +1309,27 @@ async function startUploadFlow() {
             icon: 'success',
             title: 'Video subido a R2. Escaneo de Jellyfin iniciado.',
         });
+
+        // Si se subió una serie nueva, registrarla en el selector y preparar el siguiente episodio
+        if (form.type === 'show') {
+            if (seriesMode.value === 'new') {
+                const folderName = `${sanitizedTitle.value} (${Number(form.year)})`;
+                const newSeriesEntry = {
+                    id: `shows/${folderName}`,
+                    jellyfin_item_id: null,
+                    title: form.title.trim(),
+                    year: Number(form.year),
+                    folder_name: folderName,
+                    poster_url: null,
+                    is_adult: false,
+                    source: 'r2',
+                };
+                upsertAvailableSeries(newSeriesEntry);
+                applySelectedSeries(newSeriesEntry);
+            }
+            form.episode = (Number(form.episode) || 1) + 1;
+            form.episodeTitle = '';
+        }
 
         // 4. Iniciar cuenta regresiva de 70s para caché Rclone (1m) + escaneo Jellyfin -> sync automático
         clearVideoFile();
@@ -994,6 +1427,7 @@ async function handleSyncCatalog(refreshJellyfin = true) {
         counts.series = data.counts?.series ?? 0;
         counts.adult = data.counts?.adult ?? 0;
         counts.total = data.counts?.total ?? catalogItems.value.length;
+        await fetchAvailableSeries();
         Toast.fire({
             icon: 'success',
             title: `Catálogo sincronizado (${counts.total} títulos)`,
@@ -1065,7 +1499,7 @@ onMounted(async () => {
         router.replace('/browse');
         return;
     }
-    await fetchAdminCatalog();
+    await Promise.all([fetchAdminCatalog(), fetchAvailableSeries()]);
 });
 
 onBeforeUnmount(() => {

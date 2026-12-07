@@ -2,10 +2,12 @@
 
 namespace Tests\Feature;
 
+use App\Models\MediaCatalog;
 use App\Models\User;
 use Database\Seeders\InitialAdminAndProfilesSeeder;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\Http;
+use Illuminate\Support\Facades\Storage;
 use Tests\TestCase;
 
 class AdminMediaUploadTest extends TestCase
@@ -121,6 +123,17 @@ class AdminMediaUploadTest extends TestCase
 
         $this->actingAs($regularUser)
             ->postJson('/api/admin/media/sync-catalog')
+            ->assertStatus(403);
+
+        $this->actingAs($regularUser)
+            ->getJson('/api/admin/media/series')
+            ->assertStatus(403);
+
+        $this->actingAs($regularUser)
+            ->postJson('/api/admin/media/series', [
+                'title' => 'Breaking Bad',
+                'year' => 2008,
+            ])
             ->assertStatus(403);
     }
 
@@ -253,5 +266,91 @@ class AdminMediaUploadTest extends TestCase
         $aviResponse->assertStatus(200)
             ->assertJsonPath('headers.Content-Type', 'video/x-msvideo')
             ->assertJsonPath('target_path', 'shows/The Mask The Animated Series (1995)/Season 01/The Mask The Animated Series - S01E01 - The Terrible Twos.avi');
+    }
+
+    public function test_admin_can_list_available_series_merged_from_catalog_and_r2_and_create_new_series(): void
+    {
+        MediaCatalog::query()->delete();
+        Storage::fake('r2');
+        Storage::disk('r2')->makeDirectory('shows/Breaking Bad (2008)');
+        Storage::disk('r2')->makeDirectory('shows/Dark (2017)');
+
+        MediaCatalog::create([
+            'jellyfin_item_id' => '11111111111111111111111111111111',
+            'title' => 'Breaking Bad',
+            'year' => 2008,
+            'type' => 'Series',
+            'is_adult' => false,
+            'metadata' => [
+                'Path' => '/mnt/media/shows/Breaking Bad (2008)',
+                'PrimaryImageUrl' => 'https://jellyfin.local/Items/1111/Images/Primary',
+            ],
+            'synced_at' => now(),
+        ]);
+
+        MediaCatalog::create([
+            'jellyfin_item_id' => '22222222222222222222222222222222',
+            'title' => 'Inception',
+            'year' => 2010,
+            'type' => 'Movie',
+            'is_adult' => false,
+            'metadata' => [],
+            'synced_at' => now(),
+        ]);
+
+        // Listar series disponibles (fusiona catálogo PostgreSQL + carpetas en R2 y excluye películas)
+        $listResponse = $this->actingAs($this->user)->getJson('/api/admin/media/series');
+
+        $listResponse->assertStatus(200)
+            ->assertJsonPath('status', 'success')
+            ->assertJsonCount(2, 'data')
+            ->assertJsonPath('data.0.title', 'Breaking Bad')
+            ->assertJsonPath('data.0.folder_name', 'Breaking Bad (2008)')
+            ->assertJsonPath('data.0.source', 'catalog+r2')
+            ->assertJsonPath('data.1.title', 'Dark')
+            ->assertJsonPath('data.1.year', 2017)
+            ->assertJsonPath('data.1.source', 'r2');
+
+        // Crear una nueva serie que aún no existe
+        $createResponse = $this->actingAs($this->user)->postJson('/api/admin/media/series', [
+            'title' => 'Better Call Saul',
+            'year' => 2015,
+        ]);
+
+        $createResponse->assertStatus(201)
+            ->assertJsonPath('status', 'success')
+            ->assertJsonPath('already_exists', false)
+            ->assertJsonPath('data.title', 'Better Call Saul')
+            ->assertJsonPath('data.year', 2015)
+            ->assertJsonPath('data.folder_name', 'Better Call Saul (2015)');
+
+        $this->assertTrue(Storage::disk('r2')->exists('shows/Better Call Saul (2015)'));
+
+        // Reintentar crear la misma serie devuelve la existente sin duplicar
+        $duplicateResponse = $this->actingAs($this->user)->postJson('/api/admin/media/series', [
+            'title' => 'better call saul',
+            'year' => 2015,
+        ]);
+
+        $duplicateResponse->assertStatus(200)
+            ->assertJsonPath('status', 'success')
+            ->assertJsonPath('already_exists', true)
+            ->assertJsonPath('data.folder_name', 'Better Call Saul (2015)');
+
+        // Subir episodio usando series_folder existente conserva la carpeta exacta
+        $presignResponse = $this->actingAs($this->user)->postJson('/api/admin/media/presigned-upload-url', [
+            'type' => 'show',
+            'title' => 'Dragon Ball Z',
+            'year' => 1989,
+            'series_folder' => 'Dragon Ball Z',
+            'season' => 1,
+            'episode' => 2,
+            'episode_title' => 'El hermano de Goku',
+            'filename' => 'ep02.mp4',
+        ]);
+
+        $presignResponse->assertStatus(200)
+            ->assertJsonPath('target_path', 'shows/Dragon Ball Z/Season 01/Dragon Ball Z - S01E02 - El hermano de Goku.mp4')
+            ->assertJsonPath('jellyfin_spec.folder', 'Dragon Ball Z');
     }
 }

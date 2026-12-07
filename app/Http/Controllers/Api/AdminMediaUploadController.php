@@ -43,6 +43,7 @@ class AdminMediaUploadController extends Controller
             'season' => ['required_if:type,show,Series', 'nullable', 'integer', 'min:0', 'max:99'],
             'episode' => ['required_if:type,show,Series', 'nullable', 'integer', 'min:1', 'max:999'],
             'episode_title' => ['nullable', 'string', 'max:255'],
+            'series_folder' => ['nullable', 'string', 'max:255'],
             // Idioma opcional para subtítulos externos (.srt / .vtt)
             'subtitle_language' => ['nullable', 'string', 'regex:/^[a-zA-Z]{2,3}$/'],
         ]);
@@ -130,6 +131,7 @@ class AdminMediaUploadController extends Controller
             'season' => ['required_if:type,show,Series', 'nullable', 'integer', 'min:0', 'max:99'],
             'episode' => ['required_if:type,show,Series', 'nullable', 'integer', 'min:1', 'max:999'],
             'episode_title' => ['nullable', 'string', 'max:255'],
+            'series_folder' => ['nullable', 'string', 'max:255'],
             'subtitle_language' => ['nullable', 'string', 'regex:/^[a-zA-Z]{2,3}$/'],
         ]);
 
@@ -381,6 +383,103 @@ class AdminMediaUploadController extends Controller
     }
 
     /**
+     * Lista las series disponibles combinando el catálogo sincronizado (PostgreSQL)
+     * y las carpetas existentes bajo shows/ en Cloudflare R2.
+     *
+     * GET /api/admin/media/series
+     */
+    public function series(): JsonResponse
+    {
+        return response()->json([
+            'status' => 'success',
+            'data' => $this->collectAvailableSeries(),
+        ]);
+    }
+
+    /**
+     * Crea una nueva carpeta de serie en Cloudflare R2 (shows/Nombre (Año)/)
+     * para poder seleccionarla de inmediato al subir episodios.
+     *
+     * POST /api/admin/media/series
+     */
+    public function storeSeries(Request $request): JsonResponse
+    {
+        $validated = $request->validate([
+            'title' => ['required', 'string', 'max:255'],
+            'year' => ['required', 'integer', 'min:1900', 'max:2100'],
+        ]);
+
+        $sanitizedTitle = $this->sanitizePathSegment((string) $validated['title']);
+
+        if ($sanitizedTitle === '') {
+            return response()->json([
+                'status' => 'error',
+                'message' => 'El nombre de la serie contiene únicamente caracteres no válidos.',
+            ], 422);
+        }
+
+        $year = (int) $validated['year'];
+        $folderName = "{$sanitizedTitle} ({$year})";
+        $normalizedKey = mb_strtolower($folderName);
+
+        foreach ($this->collectAvailableSeries() as $existing) {
+            $sameFolder = mb_strtolower((string) $existing['folder_name']) === $normalizedKey;
+            $sameTitleYear = mb_strtolower((string) $existing['title']) === mb_strtolower($sanitizedTitle)
+                && (int) ($existing['year'] ?? 0) === $year;
+
+            if ($sameFolder || $sameTitleYear) {
+                return response()->json([
+                    'status' => 'success',
+                    'already_exists' => true,
+                    'message' => "La serie \"{$existing['title']}\" ya está disponible y fue seleccionada.",
+                    'data' => $existing,
+                ]);
+            }
+        }
+
+        $note = null;
+
+        try {
+            $this->createR2SeriesFolder($folderName);
+        } catch (\Throwable $e) {
+            Log::error("[AdminMediaUpload] Error al crear carpeta de serie {$folderName} en R2: {$e->getMessage()}");
+
+            if (! app()->environment(['local', 'testing'])) {
+                return response()->json([
+                    'status' => 'error',
+                    'message' => 'No se pudo crear la carpeta de la serie en Cloudflare R2.',
+                ], 503);
+            }
+
+            $note = 'Serie creada en modo de respaldo local/pruebas.';
+        }
+
+        $seriesPayload = [
+            'id' => "shows/{$folderName}",
+            'jellyfin_item_id' => null,
+            'title' => $sanitizedTitle,
+            'year' => $year,
+            'folder_name' => $folderName,
+            'poster_url' => null,
+            'is_adult' => false,
+            'source' => 'r2',
+        ];
+
+        $response = [
+            'status' => 'success',
+            'already_exists' => false,
+            'message' => "Serie \"{$folderName}\" creada correctamente.",
+            'data' => $seriesPayload,
+        ];
+
+        if ($note !== null) {
+            $response['note'] = $note;
+        }
+
+        return response()->json($response, 201);
+    }
+
+    /**
      * Lista el catálogo actual sincronizado en PostgreSQL con métricas para el panel admin.
      *
      * GET /api/admin/media/catalog
@@ -543,7 +642,7 @@ class AdminMediaUploadController extends Controller
             default => 'movie',
         };
 
-        $sanitizedTitle = (string) preg_replace('/[\/\\\\:*?"<>|]/', '', trim((string) $validated['title']));
+        $sanitizedTitle = $this->sanitizePathSegment((string) $validated['title']);
         $year = $validated['year'];
         $extension = strtolower(pathinfo((string) $validated['filename'], PATHINFO_EXTENSION) ?: 'mkv');
         $contentType = $validated['content_type'] ?? $this->detectMimeType($extension);
@@ -567,7 +666,10 @@ class AdminMediaUploadController extends Controller
             $targetPath = "{$libraryPrefix}/{$folderName}/{$finalFileName}";
         } else {
             $libraryPrefix = 'shows';
-            $folderName = "{$sanitizedTitle} ({$year})";
+            $customSeriesFolder = ! empty($validated['series_folder'])
+                ? $this->sanitizePathSegment((string) $validated['series_folder'])
+                : '';
+            $folderName = $customSeriesFolder !== '' ? $customSeriesFolder : "{$sanitizedTitle} ({$year})";
             $seasonNumber = str_pad((string) $validated['season'], 2, '0', STR_PAD_LEFT);
             $episodeNumber = str_pad((string) $validated['episode'], 2, '0', STR_PAD_LEFT);
             $seasonFolder = "Season {$seasonNumber}";
@@ -588,6 +690,262 @@ class AdminMediaUploadController extends Controller
                 'file' => $finalFileName,
             ],
         ];
+    }
+
+    /**
+     * Combina las series sincronizadas en PostgreSQL con las carpetas disponibles en Cloudflare R2 (shows/).
+     *
+     * @return list<array{
+     *     id: string,
+     *     jellyfin_item_id: ?string,
+     *     title: string,
+     *     year: ?int,
+     *     folder_name: string,
+     *     poster_url: ?string,
+     *     is_adult: bool,
+     *     source: string
+     * }>
+     */
+    protected function collectAvailableSeries(): array
+    {
+        $byFolder = [];
+
+        $catalogSeries = MediaCatalog::where('type', 'Series')
+            ->orderBy('title')
+            ->get();
+
+        foreach ($catalogSeries as $item) {
+            $metadata = is_array($item->metadata) ? $item->metadata : [];
+            $pathFolder = $this->extractSeriesFolderFromPath(
+                is_string($metadata['Path'] ?? null) ? $metadata['Path'] : null
+            );
+
+            $sanitizedTitle = $this->sanitizePathSegment((string) $item->title);
+            $year = $item->year ? (int) $item->year : null;
+
+            if ($pathFolder !== null) {
+                $folderName = $pathFolder;
+                if ($year === null && preg_match('/\((\d{4})\)\s*$/', $folderName, $yearMatch) === 1) {
+                    $year = (int) $yearMatch[1];
+                }
+            } else {
+                $folderName = $year !== null
+                    ? "{$sanitizedTitle} ({$year})"
+                    : $sanitizedTitle;
+            }
+
+            if ($folderName === '') {
+                continue;
+            }
+
+            $key = mb_strtolower($folderName);
+            $byFolder[$key] = [
+                'id' => "shows/{$folderName}",
+                'jellyfin_item_id' => (string) $item->jellyfin_item_id,
+                'title' => trim((string) $item->title),
+                'year' => $year,
+                'folder_name' => $folderName,
+                'poster_url' => is_string($metadata['PrimaryImageUrl'] ?? null)
+                    ? $metadata['PrimaryImageUrl']
+                    : (is_string($metadata['BackdropImageUrl'] ?? null) ? $metadata['BackdropImageUrl'] : null),
+                'is_adult' => (bool) $item->is_adult,
+                'source' => 'catalog',
+            ];
+        }
+
+        foreach ($this->listR2SeriesFolders() as $folderName) {
+            $sanitizedFolder = $this->sanitizePathSegment($folderName);
+            if ($sanitizedFolder === '') {
+                continue;
+            }
+
+            $key = mb_strtolower($sanitizedFolder);
+
+            if (isset($byFolder[$key])) {
+                $byFolder[$key]['source'] = 'catalog+r2';
+
+                continue;
+            }
+
+            $parsedTitle = $sanitizedFolder;
+            $parsedYear = null;
+
+            if (preg_match('/^(.+?)\s*\((\d{4})\)$/', $sanitizedFolder, $matches) === 1) {
+                $parsedTitle = trim($matches[1]);
+                $parsedYear = (int) $matches[2];
+            }
+
+            $byFolder[$key] = [
+                'id' => "shows/{$sanitizedFolder}",
+                'jellyfin_item_id' => null,
+                'title' => $parsedTitle,
+                'year' => $parsedYear,
+                'folder_name' => $sanitizedFolder,
+                'poster_url' => null,
+                'is_adult' => false,
+                'source' => 'r2',
+            ];
+        }
+
+        $series = array_values($byFolder);
+
+        usort($series, static function (array $a, array $b): int {
+            $titleCmp = strcasecmp($a['title'], $b['title']);
+            if ($titleCmp !== 0) {
+                return $titleCmp;
+            }
+
+            return ((int) ($b['year'] ?? 0)) <=> ((int) ($a['year'] ?? 0));
+        });
+
+        return $series;
+    }
+
+    /**
+     * Lista los nombres de carpetas de primer nivel bajo shows/ en Cloudflare R2.
+     *
+     * @return list<string>
+     */
+    protected function listR2SeriesFolders(): array
+    {
+        try {
+            $disk = Storage::disk('r2');
+
+            if (! method_exists($disk, 'getClient')) {
+                $directories = $disk->directories('shows');
+                $folders = [];
+
+                foreach ($directories as $directory) {
+                    $name = trim(Str::after(str_replace('\\', '/', $directory), 'shows/'), '/');
+                    if ($name !== '' && ! str_contains($name, '/')) {
+                        $folders[] = $name;
+                    }
+                }
+
+                return $folders;
+            }
+
+            if (app()->environment('testing')) {
+                return [];
+            }
+
+            if (empty(config('filesystems.disks.r2.endpoint')) || empty(config('filesystems.disks.r2.key'))) {
+                return [];
+            }
+
+            $bucket = config('filesystems.disks.r2.bucket', 'videotv-media');
+
+            /** @var S3Client $s3Client */
+            $s3Client = $disk->getClient();
+
+            $folders = [];
+            $continuationToken = null;
+            $maxPages = 10;
+
+            for ($page = 0; $page < $maxPages; $page++) {
+                $params = [
+                    'Bucket' => $bucket,
+                    'Prefix' => 'shows/',
+                    'Delimiter' => '/',
+                    '@http' => [
+                        'connect_timeout' => 3,
+                        'timeout' => 5,
+                    ],
+                ];
+
+                if ($continuationToken !== null) {
+                    $params['ContinuationToken'] = $continuationToken;
+                }
+
+                $result = $s3Client->listObjectsV2($params);
+                $prefixes = $result['CommonPrefixes'] ?? [];
+
+                foreach ($prefixes as $prefixEntry) {
+                    $prefix = (string) ($prefixEntry['Prefix'] ?? '');
+                    $folderName = trim(Str::after($prefix, 'shows/'), '/');
+                    if ($folderName !== '' && ! str_contains($folderName, '/')) {
+                        $folders[] = $folderName;
+                    }
+                }
+
+                if (empty($result['IsTruncated']) || empty($result['NextContinuationToken'])) {
+                    break;
+                }
+
+                $continuationToken = (string) $result['NextContinuationToken'];
+            }
+
+            return $folders;
+        } catch (\Throwable $e) {
+            Log::warning("[AdminMediaUpload] No se pudieron listar carpetas de series en R2: {$e->getMessage()}");
+
+            return [];
+        }
+    }
+
+    /**
+     * Crea el marcador de directorio shows/{folderName}/ en Cloudflare R2.
+     */
+    protected function createR2SeriesFolder(string $folderName): void
+    {
+        $disk = Storage::disk('r2');
+
+        if (! method_exists($disk, 'getClient')) {
+            $disk->makeDirectory("shows/{$folderName}");
+
+            return;
+        }
+
+        if (app()->environment('testing')) {
+            return;
+        }
+
+        $bucket = config('filesystems.disks.r2.bucket', 'videotv-media');
+
+        /** @var S3Client $s3Client */
+        $s3Client = $disk->getClient();
+
+        $s3Client->putObject([
+            'Bucket' => $bucket,
+            'Key' => "shows/{$folderName}/",
+            'Body' => '',
+            'ContentType' => 'application/x-directory',
+            '@http' => [
+                'connect_timeout' => 5,
+                'timeout' => 10,
+            ],
+        ]);
+    }
+
+    /**
+     * Extrae el nombre de la carpeta de la serie a partir de la ruta reportada por Jellyfin.
+     */
+    protected function extractSeriesFolderFromPath(?string $path): ?string
+    {
+        if (! is_string($path) || trim($path) === '') {
+            return null;
+        }
+
+        $normalizedPath = str_replace('\\', '/', trim($path));
+
+        if (preg_match('#(?:^|/)shows/([^/]+)#i', $normalizedPath, $matches) === 1) {
+            $folder = $this->sanitizePathSegment($matches[1]);
+
+            return $folder !== '' ? $folder : null;
+        }
+
+        return null;
+    }
+
+    /**
+     * Sanitiza un segmento de ruta eliminando caracteres inválidos y secuencias de traversal.
+     */
+    protected function sanitizePathSegment(string $value): string
+    {
+        $cleaned = (string) preg_replace('/[\/\\\\:*?"<>|]/', '', trim($value));
+        $cleaned = str_replace('..', '', $cleaned);
+
+        return trim($cleaned);
     }
 
     /**
