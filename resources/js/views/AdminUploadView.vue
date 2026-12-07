@@ -651,66 +651,211 @@
                             Aún no hay videos sincronizados en PostgreSQL.
                         </div>
 
-                        <div v-else class="d-flex flex-column gap-2" style="max-height: 540px; overflow-y: auto;">
+                        <div v-else class="d-flex flex-column gap-2" style="max-height: 680px; overflow-y: auto;">
                             <div
                                 v-for="item in catalogItems"
                                 :key="item.jellyfin_item_id"
-                                class="d-flex align-items-center gap-3 p-2 rounded-3 bg-dark border border-secondary border-opacity-25"
+                                class="rounded-3 bg-dark border border-secondary border-opacity-25 overflow-hidden"
                             >
-                                <img
-                                    :src="item.metadata?.PrimaryImageUrl || item.metadata?.BackdropImageUrl"
-                                    :alt="item.title"
-                                    class="rounded-2 flex-shrink-0"
-                                    style="width: 48px; height: 68px; object-fit: cover; background: #222;"
-                                />
-                                <div class="flex-grow-1 overflow-hidden">
-                                    <div class="fw-semibold text-white text-truncate">{{ item.title }}</div>
-                                    <div class="small text-secondary d-flex align-items-center gap-2 flex-wrap">
-                                        <span
-                                            class="badge"
-                                            :class="item.type === 'Series' ? 'bg-primary' : 'bg-danger'"
-                                            style="font-size: 0.65rem;"
+                                <div class="d-flex align-items-center gap-3 p-2">
+                                    <img
+                                        :src="item.metadata?.PrimaryImageUrl || item.metadata?.BackdropImageUrl"
+                                        :alt="item.title"
+                                        class="rounded-2 flex-shrink-0"
+                                        style="width: 48px; height: 68px; object-fit: cover; background: #222;"
+                                    />
+                                    <div class="flex-grow-1 overflow-hidden">
+                                        <div class="fw-semibold text-white text-truncate">{{ item.title }}</div>
+                                        <div class="small text-secondary d-flex align-items-center gap-2 flex-wrap">
+                                            <span
+                                                class="badge"
+                                                :class="item.type === 'Series' ? 'bg-primary' : 'bg-danger'"
+                                                style="font-size: 0.65rem;"
+                                            >
+                                                {{ item.type === 'Series' ? 'SERIE' : 'PELÍCULA' }}
+                                            </span>
+                                            <span
+                                                v-if="item.is_adult"
+                                                class="badge bg-warning text-dark fw-bold"
+                                                style="font-size: 0.65rem;"
+                                            >
+                                                +18
+                                            </span>
+                                            <span>{{ item.year || '—' }}</span>
+                                            <span v-if="item.rating" class="border border-secondary px-1 rounded" style="font-size: 0.68rem;">
+                                                {{ item.rating }}
+                                            </span>
+                                        </div>
+                                    </div>
+                                    <div class="d-flex align-items-center gap-1 flex-shrink-0">
+                                        <button
+                                            v-if="item.type === 'Series'"
+                                            type="button"
+                                            class="btn btn-sm"
+                                            :class="expandedSeriesIds[item.jellyfin_item_id] ? 'btn-primary' : 'btn-outline-primary'"
+                                            title="Gestionar episodios individuales"
+                                            @click="toggleCatalogSeriesEpisodes(item)"
                                         >
-                                            {{ item.type === 'Series' ? 'SERIE' : 'PELÍCULA' }}
-                                        </span>
-                                        <span
-                                            v-if="item.is_adult"
-                                            class="badge bg-warning text-dark fw-bold"
-                                            style="font-size: 0.65rem;"
+                                            <i class="fa-solid fa-list-ol me-1"></i>
+                                            <span class="d-none d-xl-inline">Episodios</span>
+                                            <span
+                                                v-if="catalogSeriesEpisodes[item.jellyfin_item_id]?.episodes"
+                                                class="badge bg-black bg-opacity-50 ms-1"
+                                                style="font-size: 0.65rem;"
+                                            >
+                                                {{ catalogSeriesEpisodes[item.jellyfin_item_id].episodes.length }}
+                                            </span>
+                                        </button>
+                                        <button
+                                            type="button"
+                                            class="btn btn-sm fw-bold"
+                                            :class="item.is_adult ? 'btn-warning text-dark' : 'btn-outline-secondary'"
+                                            :title="item.is_adult ? 'Quitar etiqueta Adultos (+18)' : 'Marcar como Adultos (+18)'"
+                                            @click="toggleAdultFlag(item)"
                                         >
                                             +18
-                                        </span>
-                                        <span>{{ item.year || '—' }}</span>
-                                        <span v-if="item.rating" class="border border-secondary px-1 rounded" style="font-size: 0.68rem;">
-                                            {{ item.rating }}
-                                        </span>
+                                        </button>
+                                        <router-link
+                                            :to="`/watch/${item.jellyfin_item_id}`"
+                                            class="btn btn-sm btn-videotv-red"
+                                            title="Reproducir"
+                                        >
+                                            <i class="fa-solid fa-play"></i>
+                                        </router-link>
+                                        <button
+                                            type="button"
+                                            class="btn btn-sm btn-outline-secondary"
+                                            title="Quitar del catálogo local"
+                                            @click="confirmRemoveItem(item)"
+                                        >
+                                            <i class="fa-solid fa-trash-can"></i>
+                                        </button>
                                     </div>
                                 </div>
-                                <div class="d-flex align-items-center gap-1 flex-shrink-0">
-                                    <button
-                                        type="button"
-                                        class="btn btn-sm fw-bold"
-                                        :class="item.is_adult ? 'btn-warning text-dark' : 'btn-outline-secondary'"
-                                        :title="item.is_adult ? 'Quitar etiqueta Adultos (+18)' : 'Marcar como Adultos (+18)'"
-                                        @click="toggleAdultFlag(item)"
+
+                                <!-- Gestor expandible de episodios individuales para cada Serie -->
+                                <div
+                                    v-if="item.type === 'Series' && expandedSeriesIds[item.jellyfin_item_id]"
+                                    class="border-top border-secondary border-opacity-25 bg-black bg-opacity-50 p-2 px-3"
+                                >
+                                    <div class="d-flex align-items-center justify-content-between flex-wrap gap-2 mb-2">
+                                        <div class="small text-secondary text-truncate" style="font-size: 0.74rem;">
+                                            <i class="fa-solid fa-folder text-warning me-1"></i>
+                                            shows/{{ resolveCatalogSeriesFolder(item) }}
+                                        </div>
+                                        <div class="d-flex align-items-center gap-1">
+                                            <button
+                                                type="button"
+                                                class="btn btn-xs btn-outline-danger py-0 px-2"
+                                                style="font-size: 0.72rem;"
+                                                @click="prepareUploadForSeries(item)"
+                                            >
+                                                <i class="fa-solid fa-plus me-1"></i>Subir ep.
+                                            </button>
+                                            <button
+                                                type="button"
+                                                class="btn btn-xs btn-dark border-secondary border-opacity-50 py-0 px-2"
+                                                style="font-size: 0.72rem;"
+                                                :disabled="catalogSeriesEpisodes[item.jellyfin_item_id]?.loading"
+                                                title="Actualizar episodios desde R2 y Jellyfin"
+                                                @click="loadCatalogSeriesEpisodes(item)"
+                                            >
+                                                <i
+                                                    class="fa-solid fa-rotate"
+                                                    :class="{ 'fa-spin': catalogSeriesEpisodes[item.jellyfin_item_id]?.loading }"
+                                                ></i>
+                                            </button>
+                                        </div>
+                                    </div>
+
+                                    <div
+                                        v-if="catalogSeriesEpisodes[item.jellyfin_item_id]?.loading"
+                                        class="text-center py-3 small text-secondary"
                                     >
-                                        +18
-                                    </button>
-                                    <router-link
-                                        :to="`/watch/${item.jellyfin_item_id}`"
-                                        class="btn btn-sm btn-videotv-red"
-                                        title="Reproducir"
+                                        <i class="fa-solid fa-circle-notch fa-spin me-1 text-videotv-red"></i>
+                                        Cargando episodios desde R2 y Jellyfin...
+                                    </div>
+
+                                    <div
+                                        v-else-if="(catalogSeriesEpisodes[item.jellyfin_item_id]?.episodes || []).length === 0"
+                                        class="text-center py-2 small text-secondary"
                                     >
-                                        <i class="fa-solid fa-play"></i>
-                                    </router-link>
-                                    <button
-                                        type="button"
-                                        class="btn btn-sm btn-outline-secondary"
-                                        title="Quitar del catálogo local"
-                                        @click="confirmRemoveItem(item)"
-                                    >
-                                        <i class="fa-solid fa-trash-can"></i>
-                                    </button>
+                                        No se encontraron archivos de episodios en esta serie.
+                                    </div>
+
+                                    <div v-else class="d-flex flex-column gap-1">
+                                        <div
+                                            v-for="ep in catalogSeriesEpisodes[item.jellyfin_item_id].episodes"
+                                            :key="ep.key"
+                                            class="d-flex align-items-center justify-content-between gap-2 p-2 rounded-2 bg-dark border"
+                                            :class="ep.is_duplicate ? 'border-warning border-opacity-50' : 'border-secondary border-opacity-25'"
+                                        >
+                                            <div class="overflow-hidden flex-grow-1">
+                                                <div class="d-flex align-items-center gap-1 flex-wrap">
+                                                    <span class="badge bg-danger bg-opacity-75" style="font-size: 0.65rem;">
+                                                        T{{ ep.season ?? '?' }}·E{{ ep.episode ?? '?' }}
+                                                    </span>
+                                                    <span class="small fw-semibold text-white text-truncate">
+                                                        {{ ep.title }}
+                                                    </span>
+                                                    <span
+                                                        v-if="ep.is_duplicate"
+                                                        class="badge bg-warning text-dark fw-bold"
+                                                        style="font-size: 0.6rem;"
+                                                        title="Hay más de un archivo con este mismo número de episodio"
+                                                    >
+                                                        DUPLICADO
+                                                    </span>
+                                                    <span
+                                                        v-if="!ep.indexed_in_jellyfin"
+                                                        class="badge bg-info bg-opacity-25 text-info"
+                                                        style="font-size: 0.6rem;"
+                                                    >
+                                                        Pendiente Jellyfin
+                                                    </span>
+                                                </div>
+                                                <div class="text-secondary text-truncate mt-1" style="font-size: 0.7rem;">
+                                                    <i class="fa-solid fa-file-video me-1"></i>{{ ep.filename }}
+                                                    <span v-if="ep.size !== null && ep.size !== undefined"> · {{ formatBytes(ep.size) }}</span>
+                                                </div>
+                                            </div>
+
+                                            <div class="d-flex align-items-center gap-1 flex-shrink-0">
+                                                <router-link
+                                                    v-if="ep.jellyfin_item_id"
+                                                    :to="{ path: `/watch/${item.jellyfin_item_id}`, query: { episode: ep.jellyfin_item_id } }"
+                                                    class="btn btn-sm btn-outline-light py-0 px-2"
+                                                    title="Reproducir este episodio"
+                                                >
+                                                    <i class="fa-solid fa-play" style="font-size: 0.7rem;"></i>
+                                                </router-link>
+                                                <button
+                                                    v-if="ep.r2_path"
+                                                    type="button"
+                                                    class="btn btn-sm btn-outline-info py-0 px-2"
+                                                    :disabled="busyEpisodeKey === ep.key"
+                                                    title="Editar temporada, número o título en R2"
+                                                    @click="openRenameEpisodeModal(item, ep)"
+                                                >
+                                                    <i class="fa-solid fa-pen" style="font-size: 0.7rem;"></i>
+                                                </button>
+                                                <button
+                                                    v-if="ep.r2_path"
+                                                    type="button"
+                                                    class="btn btn-sm btn-outline-danger py-0 px-2"
+                                                    :disabled="busyEpisodeKey === ep.key"
+                                                    title="Eliminar archivo de episodio en Cloudflare R2"
+                                                    @click="confirmDeleteEpisode(item, ep)"
+                                                >
+                                                    <i
+                                                        class="fa-solid"
+                                                        :class="busyEpisodeKey === ep.key ? 'fa-circle-notch fa-spin' : 'fa-trash-can'"
+                                                        style="font-size: 0.7rem;"
+                                                    ></i>
+                                                </button>
+                                            </div>
+                                        </div>
+                                    </div>
                                 </div>
                             </div>
                         </div>
@@ -780,6 +925,9 @@ const catalogItems = ref([]);
 const counts = reactive({ movies: 0, series: 0, adult: 0, total: 0 });
 const loadingCatalog = ref(false);
 const syncingCatalog = ref(false);
+const expandedSeriesIds = reactive({});
+const catalogSeriesEpisodes = reactive({});
+const busyEpisodeKey = ref('');
 
 let activeXhr = null;
 let uploadCancelled = false;
@@ -1675,6 +1823,7 @@ async function handleSyncCatalog(refreshJellyfin = true, seriesItemId = null) {
         if (selectedSeries.value) {
             await fetchSeriesEpisodesInfo(selectedSeries.value, { applyNext: false });
         }
+        await refreshExpandedCatalogSeries();
         Toast.fire({
             icon: 'success',
             title: `Catálogo sincronizado (${counts.total} títulos)`,
@@ -1708,6 +1857,255 @@ async function toggleAdultFlag(item) {
         });
     } catch (error) {
         DarkSwal.fire('Error', error.response?.data?.message || 'No se pudo actualizar la clasificación +18.', 'error');
+    }
+}
+
+function resolveCatalogSeriesFolder(item) {
+    if (item?.folder_name) {
+        return item.folder_name;
+    }
+    const rawPath = item?.metadata?.Path;
+    if (typeof rawPath === 'string') {
+        const match = rawPath.replace(/\\/g, '/').match(/(?:^|\/)shows\/([^/]+)/i);
+        if (match?.[1]) {
+            return match[1].trim();
+        }
+    }
+    const cleanTitle = (item?.title || '').trim().replace(/[\/\\:*?"<>|]/g, '');
+    return item?.year ? `${cleanTitle} (${item.year})` : cleanTitle;
+}
+
+async function loadCatalogSeriesEpisodes(item) {
+    if (!item?.jellyfin_item_id) return;
+    const seriesId = item.jellyfin_item_id;
+    const folderName = resolveCatalogSeriesFolder(item);
+
+    catalogSeriesEpisodes[seriesId] = {
+        ...(catalogSeriesEpisodes[seriesId] || {}),
+        loading: true,
+        folderName,
+    };
+
+    try {
+        const { data } = await api.get('/admin/media/series/episodes', {
+            params: {
+                folder_name: folderName,
+                jellyfin_item_id: seriesId,
+            },
+        });
+        const payload = data.data || {};
+        catalogSeriesEpisodes[seriesId] = {
+            loading: false,
+            folderName: payload.folder_name || folderName,
+            episodes: Array.isArray(payload.managed_episodes) ? payload.managed_episodes : [],
+            nextSeason: Number(payload.next_season) || 1,
+            nextEpisode: Number(payload.next_episode) || 1,
+        };
+    } catch {
+        catalogSeriesEpisodes[seriesId] = {
+            loading: false,
+            folderName,
+            episodes: [],
+            nextSeason: 1,
+            nextEpisode: 1,
+        };
+        Toast.fire({ icon: 'error', title: 'No se pudieron cargar los episodios de esta serie.' });
+    }
+}
+
+async function toggleCatalogSeriesEpisodes(item) {
+    const seriesId = item.jellyfin_item_id;
+    const nextOpen = !expandedSeriesIds[seriesId];
+    expandedSeriesIds[seriesId] = nextOpen;
+    if (nextOpen) {
+        await loadCatalogSeriesEpisodes(item);
+    }
+}
+
+async function refreshExpandedCatalogSeries() {
+    const openSeries = catalogItems.value.filter(
+        (item) => item.type === 'Series' && expandedSeriesIds[item.jellyfin_item_id]
+    );
+    await Promise.all(openSeries.map((item) => loadCatalogSeriesEpisodes(item)));
+}
+
+function prepareUploadForSeries(item) {
+    const folderName = resolveCatalogSeriesFolder(item);
+    form.type = 'show';
+    const existing =
+        availableSeries.value.find((s) => s.jellyfin_item_id === item.jellyfin_item_id) ||
+        availableSeries.value.find((s) => s.folder_name?.toLowerCase() === folderName.toLowerCase());
+
+    if (existing) {
+        applySelectedSeries(existing);
+    } else {
+        const entry = {
+            id: `shows/${folderName}`,
+            jellyfin_item_id: item.jellyfin_item_id,
+            title: item.title,
+            year: item.year,
+            folder_name: folderName,
+            poster_url: item.metadata?.PrimaryImageUrl || item.metadata?.BackdropImageUrl || null,
+            is_adult: !!item.is_adult,
+            source: 'catalog',
+        };
+        upsertAvailableSeries(entry);
+        applySelectedSeries(entry);
+    }
+
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+    Toast.fire({ icon: 'info', title: `Serie "${item.title}" lista para subir episodio.` });
+}
+
+function escapeHtmlAttr(value) {
+    return String(value ?? '')
+        .replace(/&/g, '&amp;')
+        .replace(/"/g, '&quot;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;');
+}
+
+async function openRenameEpisodeModal(seriesItem, ep) {
+    const folderName = resolveCatalogSeriesFolder(seriesItem);
+    const defaultEpTitle =
+        ep.title && !/^Episodio\s+\d+$/i.test(ep.title) && ep.title !== ep.filename.replace(/\.[^.]+$/, '')
+            ? ep.title
+            : '';
+
+    const { value: formValues } = await DarkSwal.fire({
+        title: `Editar episodio (${ep.code || ep.filename})`,
+        html: `
+            <div class="text-start">
+                <div class="small text-secondary mb-3 text-break">
+                    Archivo actual en R2: <code>${escapeHtmlAttr(ep.r2_path)}</code>
+                </div>
+                <div class="row g-2 mb-2">
+                    <div class="col-6">
+                        <label class="form-label small text-secondary mb-1">Temporada</label>
+                        <input id="swal-ep-season" type="number" min="0" max="99" class="form-control bg-dark text-white border-secondary" value="${Number(ep.season ?? 1)}" />
+                    </div>
+                    <div class="col-6">
+                        <label class="form-label small text-secondary mb-1">Episodio</label>
+                        <input id="swal-ep-number" type="number" min="1" max="999" class="form-control bg-dark text-white border-secondary" value="${Number(ep.episode ?? 1)}" />
+                    </div>
+                </div>
+                <div>
+                    <label class="form-label small text-secondary mb-1">Título del episodio (opcional)</label>
+                    <input id="swal-ep-title" type="text" class="form-control bg-dark text-white border-secondary" placeholder="Ej: Pilot" value="${escapeHtmlAttr(defaultEpTitle)}" />
+                </div>
+            </div>
+        `,
+        showCancelButton: true,
+        confirmButtonText: 'Guardar cambios en R2',
+        cancelButtonText: 'Cancelar',
+        preConfirm: () => {
+            const season = parseInt(document.getElementById('swal-ep-season')?.value, 10);
+            const episode = parseInt(document.getElementById('swal-ep-number')?.value, 10);
+            const episodeTitle = (document.getElementById('swal-ep-title')?.value || '').trim();
+            if (isNaN(season) || season < 0 || season > 99) {
+                DarkSwal.showValidationMessage('Ingresa una temporada válida (0-99).');
+                return false;
+            }
+            if (isNaN(episode) || episode < 1 || episode > 999) {
+                DarkSwal.showValidationMessage('Ingresa un número de episodio válido (1-999).');
+                return false;
+            }
+            return { season, episode, episodeTitle };
+        },
+    });
+
+    if (!formValues) return;
+
+    busyEpisodeKey.value = ep.key;
+    try {
+        const { data } = await api.patch('/admin/media/series/episodes', {
+            r2_path: ep.r2_path,
+            folder_name: folderName,
+            series_title: seriesItem.title,
+            season: formValues.season,
+            episode: formValues.episode,
+            episode_title: formValues.episodeTitle || null,
+            series_item_id: seriesItem.jellyfin_item_id,
+        });
+
+        Toast.fire({
+            icon: 'success',
+            title: data.message || 'Episodio renombrado en Cloudflare R2.',
+        });
+
+        await loadCatalogSeriesEpisodes(seriesItem);
+        if (selectedSeries.value?.folder_name === folderName) {
+            await fetchSeriesEpisodesInfo(selectedSeries.value, { applyNext: false });
+        }
+
+        // Tras expirar la caché Rclone (30s), volver a refrescar la serie para que Jellyfin indexe el nuevo nombre
+        setTimeout(() => {
+            api.post('/admin/media/notify-upload-complete', {
+                target_path: data.new_path || ep.r2_path,
+                title: seriesItem.title,
+                series_item_id: seriesItem.jellyfin_item_id,
+            })
+                .then(() => setTimeout(() => loadCatalogSeriesEpisodes(seriesItem), 8000))
+                .catch(() => {});
+        }, 32000);
+    } catch (error) {
+        DarkSwal.fire('No se pudo editar', error.response?.data?.message || 'Error al renombrar episodio en R2.', 'error');
+    } finally {
+        busyEpisodeKey.value = '';
+    }
+}
+
+async function confirmDeleteEpisode(seriesItem, ep) {
+    const folderName = resolveCatalogSeriesFolder(seriesItem);
+    const result = await DarkSwal.fire({
+        title: `¿Eliminar ${ep.code || 'este episodio'} de Cloudflare R2?`,
+        html: `
+            <p class="small text-secondary mb-2">
+                Esta acción elimina permanentemente el archivo de video (y sus subtítulos asociados) en Cloudflare R2 y solicita a Jellyfin actualizar la serie.
+            </p>
+            <code class="d-block small text-warning text-break">${escapeHtmlAttr(ep.r2_path)}</code>
+        `,
+        icon: 'warning',
+        showCancelButton: true,
+        confirmButtonText: 'Sí, eliminar de R2',
+        cancelButtonText: 'Cancelar',
+    });
+
+    if (!result.isConfirmed) return;
+
+    busyEpisodeKey.value = ep.key;
+    try {
+        const { data } = await api.delete('/admin/media/series/episodes', {
+            data: {
+                r2_path: ep.r2_path,
+                series_item_id: seriesItem.jellyfin_item_id,
+            },
+        });
+
+        Toast.fire({
+            icon: 'success',
+            title: data.message || 'Episodio eliminado de Cloudflare R2.',
+        });
+
+        await loadCatalogSeriesEpisodes(seriesItem);
+        if (selectedSeries.value?.folder_name === folderName) {
+            await fetchSeriesEpisodesInfo(selectedSeries.value, { applyNext: false });
+        }
+
+        // Tras expirar la caché Rclone (30s), volver a refrescar la serie para que Jellyfin quite el registro
+        setTimeout(() => {
+            api.post('/admin/media/notify-upload-complete', {
+                target_path: ep.r2_path,
+                title: seriesItem.title,
+                series_item_id: seriesItem.jellyfin_item_id,
+            })
+                .then(() => setTimeout(() => loadCatalogSeriesEpisodes(seriesItem), 8000))
+                .catch(() => {});
+        }, 32000);
+    } catch (error) {
+        DarkSwal.fire('Error al eliminar', error.response?.data?.message || 'No se pudo eliminar el archivo en Cloudflare R2.', 'error');
+    } finally {
+        busyEpisodeKey.value = '';
     }
 }
 

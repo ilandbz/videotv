@@ -469,6 +469,8 @@ class AdminMediaUploadController extends Controller
             }
         }
 
+        $managedEpisodes = $this->buildManagedEpisodesList($r2Episodes, $jellyfinEpisodes);
+
         $maxSeason = 0;
         $maxEpisodeInMaxSeason = 0;
 
@@ -498,9 +500,177 @@ class AdminMediaUploadController extends Controller
                 'r2_episodes' => $r2Episodes,
                 'jellyfin_episodes' => $jellyfinEpisodes,
                 'pending_r2_episodes' => $pendingR2Episodes,
+                'managed_episodes' => $managedEpisodes,
                 'next_season' => $nextSeason,
                 'next_episode' => $nextEpisode,
             ],
+        ]);
+    }
+
+    /**
+     * Renombra o renumera un episodio individual de una serie en Cloudflare R2
+     * (cambiando temporada, número de episodio y/o título) y notifica a Jellyfin.
+     *
+     * PATCH /api/admin/media/series/episodes
+     */
+    public function renameSeriesEpisode(Request $request): JsonResponse
+    {
+        $validated = $request->validate([
+            'r2_path' => ['required', 'string', 'max:500'],
+            'folder_name' => ['required', 'string', 'max:255'],
+            'series_title' => ['required', 'string', 'max:255'],
+            'season' => ['required', 'integer', 'min:0', 'max:99'],
+            'episode' => ['required', 'integer', 'min:1', 'max:999'],
+            'episode_title' => ['nullable', 'string', 'max:255'],
+            'series_item_id' => ['nullable', 'string', 'size:32'],
+        ]);
+
+        $oldPath = $this->normalizeShowsR2Path((string) $validated['r2_path']);
+        $folderName = $this->sanitizePathSegment((string) $validated['folder_name']);
+        $sanitizedTitle = $this->sanitizePathSegment((string) $validated['series_title']);
+
+        if ($oldPath === null || $folderName === '' || $sanitizedTitle === '') {
+            return response()->json([
+                'status' => 'error',
+                'message' => 'La ruta del episodio o los metadatos de la serie no son válidos.',
+            ], 422);
+        }
+
+        if (! str_starts_with($oldPath, "shows/{$folderName}/")) {
+            return response()->json([
+                'status' => 'error',
+                'message' => 'El archivo indicado no pertenece a la carpeta de la serie seleccionada.',
+            ], 422);
+        }
+
+        $extension = strtolower(pathinfo($oldPath, PATHINFO_EXTENSION));
+        if ($extension === '') {
+            return response()->json([
+                'status' => 'error',
+                'message' => 'No se pudo determinar la extensión del archivo de video.',
+            ], 422);
+        }
+
+        $seasonNumber = str_pad((string) ((int) $validated['season']), 2, '0', STR_PAD_LEFT);
+        $episodeNumber = str_pad((string) ((int) $validated['episode']), 2, '0', STR_PAD_LEFT);
+        $cleanEpisodeTitle = ! empty($validated['episode_title'])
+            ? $this->sanitizePathSegment((string) $validated['episode_title'])
+            : '';
+        $episodeSuffix = $cleanEpisodeTitle !== '' ? " - {$cleanEpisodeTitle}" : '';
+        $newPath = "shows/{$folderName}/Season {$seasonNumber}/{$sanitizedTitle} - S{$seasonNumber}E{$episodeNumber}{$episodeSuffix}.{$extension}";
+
+        $seriesItemId = is_string($validated['series_item_id'] ?? null) ? $validated['series_item_id'] : null;
+
+        if ($oldPath === $newPath) {
+            return response()->json([
+                'status' => 'success',
+                'message' => 'El episodio ya tiene ese nombre y numeración.',
+                'old_path' => $oldPath,
+                'new_path' => $newPath,
+                'moved_subtitles' => [],
+                'jellyfin_refresh_dispatched' => false,
+            ]);
+        }
+
+        try {
+            if ($this->r2ObjectExists($newPath)) {
+                return response()->json([
+                    'status' => 'error',
+                    'message' => "Ya existe un archivo en destino ({$newPath}). Elige otro número de episodio o elimina el duplicado primero.",
+                ], 409);
+            }
+
+            $this->moveR2Object($oldPath, $newPath);
+
+            // Mover también subtítulos acompañantes (.srt/.vtt/.ass/.ssa) con el mismo nombre base
+            $movedSubtitles = [];
+            $oldBaseNoExt = preg_replace('/\.[^.]+$/', '', $oldPath);
+            $newBaseNoExt = preg_replace('/\.[^.]+$/', '', $newPath);
+
+            if (is_string($oldBaseNoExt) && is_string($newBaseNoExt)) {
+                foreach ($this->findCompanionSubtitlePaths($oldPath) as $subPath) {
+                    $suffix = Str::after($subPath, $oldBaseNoExt);
+                    $newSubPath = $newBaseNoExt.$suffix;
+                    if ($newSubPath !== $subPath) {
+                        $this->moveR2Object($subPath, $newSubPath);
+                        $movedSubtitles[] = $newSubPath;
+                    }
+                }
+            }
+        } catch (\Throwable $e) {
+            Log::error("[AdminMediaUpload] Error al renombrar episodio {$oldPath} -> {$newPath}: {$e->getMessage()}");
+
+            return response()->json([
+                'status' => 'error',
+                'message' => 'No se pudo renombrar el episodio en Cloudflare R2.',
+            ], 503);
+        }
+
+        $seriesRefreshed = $seriesItemId !== null ? $this->jellyfin->refreshItem($seriesItemId) : false;
+        $libraryRefreshed = $this->jellyfin->refreshLibrary();
+
+        return response()->json([
+            'status' => 'success',
+            'message' => "Episodio actualizado a S{$seasonNumber}E{$episodeNumber}. Jellyfin reflejará el cambio en unos segundos.",
+            'old_path' => $oldPath,
+            'new_path' => $newPath,
+            'moved_subtitles' => $movedSubtitles,
+            'jellyfin_refresh_dispatched' => $seriesRefreshed || $libraryRefreshed,
+        ]);
+    }
+
+    /**
+     * Elimina un episodio individual (y sus subtítulos acompañantes) de Cloudflare R2
+     * y dispara el refresco de la serie en Jellyfin.
+     *
+     * DELETE /api/admin/media/series/episodes
+     */
+    public function destroySeriesEpisode(Request $request): JsonResponse
+    {
+        $validated = $request->validate([
+            'r2_path' => ['required', 'string', 'max:500'],
+            'series_item_id' => ['nullable', 'string', 'size:32'],
+        ]);
+
+        $targetPath = $this->normalizeShowsR2Path((string) $validated['r2_path']);
+        if ($targetPath === null) {
+            return response()->json([
+                'status' => 'error',
+                'message' => 'La ruta del episodio en Cloudflare R2 no es válida.',
+            ], 422);
+        }
+
+        $seriesItemId = is_string($validated['series_item_id'] ?? null) ? $validated['series_item_id'] : null;
+        $deletedPaths = [];
+
+        try {
+            $subtitles = $this->findCompanionSubtitlePaths($targetPath);
+            $this->deleteR2Object($targetPath);
+            $deletedPaths[] = $targetPath;
+
+            foreach ($subtitles as $subPath) {
+                $this->deleteR2Object($subPath);
+                $deletedPaths[] = $subPath;
+            }
+        } catch (\Throwable $e) {
+            Log::error("[AdminMediaUpload] Error al eliminar episodio {$targetPath} de R2: {$e->getMessage()}");
+
+            return response()->json([
+                'status' => 'error',
+                'message' => 'No se pudo eliminar el archivo del episodio en Cloudflare R2.',
+            ], 503);
+        }
+
+        $seriesRefreshed = $seriesItemId !== null ? $this->jellyfin->refreshItem($seriesItemId) : false;
+        $libraryRefreshed = $this->jellyfin->refreshLibrary();
+
+        $filename = basename($targetPath);
+
+        return response()->json([
+            'status' => 'success',
+            'message' => "Episodio \"{$filename}\" eliminado de Cloudflare R2. Refresco de Jellyfin iniciado.",
+            'deleted_paths' => $deletedPaths,
+            'jellyfin_refresh_dispatched' => $seriesRefreshed || $libraryRefreshed,
         ]);
     }
 
@@ -597,7 +767,8 @@ class AdminMediaUploadController extends Controller
         $items = MediaCatalog::orderByDesc('synced_at')
             ->orderByDesc('created_at')
             ->limit(100)
-            ->get();
+            ->get()
+            ->map(fn (MediaCatalog $item): array => $this->serializeAdminCatalogItem($item));
 
         $moviesCount = MediaCatalog::where('type', 'Movie')->where('is_adult', false)->count();
         $seriesCount = MediaCatalog::where('type', 'Series')->where('is_adult', false)->count();
@@ -669,7 +840,10 @@ class AdminMediaUploadController extends Controller
                 'total' => $moviesCount + $seriesCount + $adultCount,
             ],
             'output' => $output,
-            'data' => MediaCatalog::orderByDesc('synced_at')->limit(100)->get(),
+            'data' => MediaCatalog::orderByDesc('synced_at')
+                ->limit(100)
+                ->get()
+                ->map(fn (MediaCatalog $item): array => $this->serializeAdminCatalogItem($item)),
         ]);
     }
 
@@ -1191,6 +1365,356 @@ class AdminMediaUploadController extends Controller
         }
 
         return null;
+    }
+
+    /**
+     * Serializa un registro del catálogo admin incluyendo la carpeta exacta en R2 para Series.
+     *
+     * @return array<string, mixed>
+     */
+    protected function serializeAdminCatalogItem(MediaCatalog $item): array
+    {
+        $payload = $item->toArray();
+
+        if ($item->type === 'Series') {
+            $metadata = is_array($item->metadata) ? $item->metadata : [];
+            $pathFolder = $this->extractSeriesFolderFromPath(
+                is_string($metadata['Path'] ?? null) ? $metadata['Path'] : null
+            );
+
+            if ($pathFolder !== null) {
+                $payload['folder_name'] = $pathFolder;
+            } else {
+                $sanitizedTitle = $this->sanitizePathSegment((string) $item->title);
+                $payload['folder_name'] = $item->year
+                    ? "{$sanitizedTitle} ({$item->year})"
+                    : $sanitizedTitle;
+            }
+        }
+
+        return $payload;
+    }
+
+    /**
+     * Fusiona los archivos reales en R2 con los episodios indexados en Jellyfin en una lista
+     * individual por archivo/episodio, detectando duplicados (ej. dos archivos para S01E02).
+     *
+     * @param  list<array{path: string, filename: string, season: ?int, episode: ?int, code: ?string, size: int}>  $r2Episodes
+     * @param  list<array{jellyfin_item_id: string, title: string, season: int, episode: int, path: ?string}>  $jellyfinEpisodes
+     * @return list<array{
+     *     key: string,
+     *     r2_path: ?string,
+     *     filename: string,
+     *     size: ?int,
+     *     jellyfin_item_id: ?string,
+     *     title: string,
+     *     season: ?int,
+     *     episode: ?int,
+     *     code: ?string,
+     *     indexed_in_jellyfin: bool,
+     *     exists_in_r2: bool,
+     *     is_duplicate: bool
+     * }>
+     */
+    protected function buildManagedEpisodesList(array $r2Episodes, array $jellyfinEpisodes): array
+    {
+        $jfByRelativePath = [];
+        $jfByFilename = [];
+        $matchedJfIds = [];
+
+        foreach ($jellyfinEpisodes as $jfEp) {
+            $relPath = $this->extractShowsRelativePath($jfEp['path'] ?? null);
+            if ($relPath !== null) {
+                $jfByRelativePath[mb_strtolower($relPath)] = $jfEp;
+                $jfByFilename[mb_strtolower(basename($relPath))][] = $jfEp;
+            }
+        }
+
+        $managed = [];
+
+        foreach ($r2Episodes as $r2Ep) {
+            $pathKey = mb_strtolower($r2Ep['path']);
+            $fileKey = mb_strtolower($r2Ep['filename']);
+            $matchedJf = null;
+
+            if (isset($jfByRelativePath[$pathKey])) {
+                $matchedJf = $jfByRelativePath[$pathKey];
+            } elseif (! empty($jfByFilename[$fileKey])) {
+                foreach ($jfByFilename[$fileKey] as $candidate) {
+                    if (! isset($matchedJfIds[$candidate['jellyfin_item_id']])) {
+                        $matchedJf = $candidate;
+                        break;
+                    }
+                }
+            }
+
+            if ($matchedJf !== null) {
+                $matchedJfIds[$matchedJf['jellyfin_item_id']] = true;
+            }
+
+            $season = $matchedJf !== null ? $matchedJf['season'] : $r2Ep['season'];
+            $episode = $matchedJf !== null ? $matchedJf['episode'] : $r2Ep['episode'];
+            $code = ($season !== null && $episode !== null)
+                ? sprintf('S%02dE%02d', $season, $episode)
+                : $r2Ep['code'];
+
+            $managed[] = [
+                'key' => 'r2:'.$r2Ep['path'],
+                'r2_path' => $r2Ep['path'],
+                'filename' => $r2Ep['filename'],
+                'size' => $r2Ep['size'],
+                'jellyfin_item_id' => $matchedJf['jellyfin_item_id'] ?? null,
+                'title' => $matchedJf['title'] ?? pathinfo($r2Ep['filename'], PATHINFO_FILENAME),
+                'season' => $season,
+                'episode' => $episode,
+                'code' => $code,
+                'indexed_in_jellyfin' => $matchedJf !== null,
+                'exists_in_r2' => true,
+                'is_duplicate' => false,
+            ];
+        }
+
+        foreach ($jellyfinEpisodes as $jfEp) {
+            if (isset($matchedJfIds[$jfEp['jellyfin_item_id']])) {
+                continue;
+            }
+
+            $relPath = $this->extractShowsRelativePath($jfEp['path'] ?? null);
+            $code = sprintf('S%02dE%02d', $jfEp['season'], $jfEp['episode']);
+
+            $managed[] = [
+                'key' => 'jf:'.$jfEp['jellyfin_item_id'],
+                'r2_path' => $relPath,
+                'filename' => $relPath !== null ? basename($relPath) : $jfEp['title'],
+                'size' => null,
+                'jellyfin_item_id' => $jfEp['jellyfin_item_id'],
+                'title' => $jfEp['title'],
+                'season' => $jfEp['season'],
+                'episode' => $jfEp['episode'],
+                'code' => $code,
+                'indexed_in_jellyfin' => true,
+                'exists_in_r2' => false,
+                'is_duplicate' => false,
+            ];
+        }
+
+        $codeCounts = [];
+        foreach ($managed as $item) {
+            if ($item['code'] !== null) {
+                $codeCounts[$item['code']] = ($codeCounts[$item['code']] ?? 0) + 1;
+            }
+        }
+
+        foreach ($managed as &$item) {
+            if ($item['code'] !== null && ($codeCounts[$item['code']] ?? 0) > 1) {
+                $item['is_duplicate'] = true;
+            }
+        }
+        unset($item);
+
+        usort($managed, static function (array $a, array $b): int {
+            $seasonCmp = ($a['season'] ?? 999) <=> ($b['season'] ?? 999);
+            if ($seasonCmp !== 0) {
+                return $seasonCmp;
+            }
+
+            $epCmp = ($a['episode'] ?? 999) <=> ($b['episode'] ?? 999);
+            if ($epCmp !== 0) {
+                return $epCmp;
+            }
+
+            return strcasecmp($a['filename'], $b['filename']);
+        });
+
+        return $managed;
+    }
+
+    /**
+     * Extrae la ruta relativa shows/... desde una ruta absoluta reportada por Jellyfin.
+     */
+    protected function extractShowsRelativePath(?string $path): ?string
+    {
+        if (! is_string($path) || trim($path) === '') {
+            return null;
+        }
+
+        $normalized = str_replace('\\', '/', trim($path));
+        if (preg_match('#(?:^|/)(shows/.+)$#i', $normalized, $matches) === 1) {
+            return ltrim($matches[1], '/');
+        }
+
+        return null;
+    }
+
+    /**
+     * Valida y normaliza una ruta de archivo dentro de shows/ en Cloudflare R2.
+     */
+    protected function normalizeShowsR2Path(string $path): ?string
+    {
+        $normalized = ltrim(str_replace('\\', '/', trim($path)), '/');
+
+        if ($normalized === '' || str_contains($normalized, '..') || str_contains($normalized, "\0")) {
+            return null;
+        }
+
+        if (! str_starts_with($normalized, 'shows/') || str_ends_with($normalized, '/')) {
+            return null;
+        }
+
+        return $normalized;
+    }
+
+    /**
+     * Verifica si un objeto ya existe en Cloudflare R2.
+     */
+    protected function r2ObjectExists(string $key): bool
+    {
+        $disk = Storage::disk('r2');
+
+        if (! method_exists($disk, 'getClient')) {
+            return $disk->exists($key);
+        }
+
+        if (app()->environment('testing')) {
+            return false;
+        }
+
+        $bucket = config('filesystems.disks.r2.bucket', 'videotv-media');
+
+        /** @var S3Client $s3Client */
+        $s3Client = $disk->getClient();
+
+        return $s3Client->doesObjectExistV2($bucket, $key);
+    }
+
+    /**
+     * Mueve (copia + elimina) un archivo dentro de Cloudflare R2 sin consumir ancho de banda del VPS.
+     */
+    protected function moveR2Object(string $oldKey, string $newKey): void
+    {
+        $disk = Storage::disk('r2');
+
+        if (! method_exists($disk, 'getClient')) {
+            $disk->move($oldKey, $newKey);
+
+            return;
+        }
+
+        if (app()->environment('testing')) {
+            return;
+        }
+
+        $bucket = config('filesystems.disks.r2.bucket', 'videotv-media');
+        $encodedSourceKey = implode('/', array_map('rawurlencode', explode('/', $oldKey)));
+
+        /** @var S3Client $s3Client */
+        $s3Client = $disk->getClient();
+
+        $s3Client->copyObject([
+            'Bucket' => $bucket,
+            'Key' => $newKey,
+            'CopySource' => "{$bucket}/{$encodedSourceKey}",
+        ]);
+
+        $s3Client->deleteObject([
+            'Bucket' => $bucket,
+            'Key' => $oldKey,
+        ]);
+    }
+
+    /**
+     * Elimina un archivo en Cloudflare R2.
+     */
+    protected function deleteR2Object(string $key): void
+    {
+        $disk = Storage::disk('r2');
+
+        if (! method_exists($disk, 'getClient')) {
+            $disk->delete($key);
+
+            return;
+        }
+
+        if (app()->environment('testing')) {
+            return;
+        }
+
+        $bucket = config('filesystems.disks.r2.bucket', 'videotv-media');
+
+        /** @var S3Client $s3Client */
+        $s3Client = $disk->getClient();
+
+        $s3Client->deleteObject([
+            'Bucket' => $bucket,
+            'Key' => $key,
+        ]);
+    }
+
+    /**
+     * Busca subtítulos acompañantes (.srt, .vtt, .ass, .ssa) en R2 con el mismo prefijo base del video.
+     *
+     * @return list<string>
+     */
+    protected function findCompanionSubtitlePaths(string $videoPath): array
+    {
+        $subtitleExtensions = ['srt', 'vtt', 'ass', 'ssa'];
+        $baseNoExt = preg_replace('/\.[^.]+$/', '', $videoPath);
+        if (! is_string($baseNoExt) || $baseNoExt === '') {
+            return [];
+        }
+
+        $prefix = $baseNoExt.'.';
+        $matches = [];
+
+        try {
+            $disk = Storage::disk('r2');
+
+            if (! method_exists($disk, 'getClient')) {
+                $dir = dirname($videoPath);
+                foreach ($disk->files($dir) as $filePath) {
+                    $normalized = str_replace('\\', '/', $filePath);
+                    $ext = strtolower(pathinfo($normalized, PATHINFO_EXTENSION));
+                    if (str_starts_with($normalized, $prefix) && in_array($ext, $subtitleExtensions, true)) {
+                        $matches[] = $normalized;
+                    }
+                }
+
+                return $matches;
+            }
+
+            if (app()->environment('testing')
+                || empty(config('filesystems.disks.r2.endpoint'))
+                || empty(config('filesystems.disks.r2.key'))
+            ) {
+                return [];
+            }
+
+            $bucket = config('filesystems.disks.r2.bucket', 'videotv-media');
+
+            /** @var S3Client $s3Client */
+            $s3Client = $disk->getClient();
+
+            $result = $s3Client->listObjectsV2([
+                'Bucket' => $bucket,
+                'Prefix' => $prefix,
+                '@http' => [
+                    'connect_timeout' => 3,
+                    'timeout' => 5,
+                ],
+            ]);
+
+            foreach (($result['Contents'] ?? []) as $obj) {
+                $key = (string) ($obj['Key'] ?? '');
+                $ext = strtolower(pathinfo($key, PATHINFO_EXTENSION));
+                if ($key !== '' && in_array($ext, $subtitleExtensions, true)) {
+                    $matches[] = $key;
+                }
+            }
+        } catch (\Throwable $e) {
+            Log::warning("[AdminMediaUpload] No se pudieron buscar subtítulos acompañantes para {$videoPath}: {$e->getMessage()}");
+        }
+
+        return $matches;
     }
 
     /**

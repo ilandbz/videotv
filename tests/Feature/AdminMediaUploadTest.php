@@ -134,6 +134,22 @@ class AdminMediaUploadTest extends TestCase
             ->assertStatus(403);
 
         $this->actingAs($regularUser)
+            ->patchJson('/api/admin/media/series/episodes', [
+                'r2_path' => 'shows/Breaking Bad (2008)/Season 01/Breaking Bad - S01E01.mp4',
+                'folder_name' => 'Breaking Bad (2008)',
+                'series_title' => 'Breaking Bad',
+                'season' => 1,
+                'episode' => 2,
+            ])
+            ->assertStatus(403);
+
+        $this->actingAs($regularUser)
+            ->deleteJson('/api/admin/media/series/episodes', [
+                'r2_path' => 'shows/Breaking Bad (2008)/Season 01/Breaking Bad - S01E01.mp4',
+            ])
+            ->assertStatus(403);
+
+        $this->actingAs($regularUser)
             ->postJson('/api/admin/media/series', [
                 'title' => 'Breaking Bad',
                 'year' => 2008,
@@ -409,5 +425,105 @@ class AdminMediaUploadTest extends TestCase
 
         Http::assertSent(fn ($request) => str_contains($request->url(), "/Items/{$seriesId}/Refresh"));
         Http::assertSent(fn ($request) => str_contains($request->url(), '/Library/Refresh'));
+    }
+
+    public function test_admin_can_detect_duplicate_episodes_and_rename_or_delete_individual_episodes_in_r2(): void
+    {
+        Storage::fake('r2');
+        Storage::disk('r2')->put('shows/Los Tres Chiflados (2026)/Season 01/Los Tres Chiflados - S01E01.mp4', 'ep1');
+        Storage::disk('r2')->put('shows/Los Tres Chiflados (2026)/Season 01/Los Tres Chiflados - S01E02.mp4', 'ep2-mp4');
+        Storage::disk('r2')->put('shows/Los Tres Chiflados (2026)/Season 01/Los Tres Chiflados - S01E02.mkv', 'ep2-mkv');
+        Storage::disk('r2')->put('shows/Los Tres Chiflados (2026)/Season 01/Los Tres Chiflados - S01E02.mkv.es.srt', 'ignore');
+        Storage::disk('r2')->put('shows/Los Tres Chiflados (2026)/Season 01/Los Tres Chiflados - S01E02.es.srt', 'sub-ep2');
+
+        $seriesId = 'cccccccccccccccccccccccccccccccc';
+
+        Http::fake([
+            "*/Shows/{$seriesId}/Episodes*" => Http::response([
+                'Items' => [
+                    [
+                        'Id' => 'ep111111111111111111111111111111',
+                        'Name' => 'Episodio 1',
+                        'ParentIndexNumber' => 1,
+                        'IndexNumber' => 1,
+                        'Path' => '/media/shows/Los Tres Chiflados (2026)/Season 01/Los Tres Chiflados - S01E01.mp4',
+                    ],
+                    [
+                        'Id' => 'ep222222222222222222222222222221',
+                        'Name' => 'Episodio 2',
+                        'ParentIndexNumber' => 1,
+                        'IndexNumber' => 2,
+                        'Path' => '/media/shows/Los Tres Chiflados (2026)/Season 01/Los Tres Chiflados - S01E02.mp4',
+                    ],
+                    [
+                        'Id' => 'ep222222222222222222222222222222',
+                        'Name' => 'Episodio 2',
+                        'ParentIndexNumber' => 1,
+                        'IndexNumber' => 2,
+                        'Path' => '/media/shows/Los Tres Chiflados (2026)/Season 01/Los Tres Chiflados - S01E02.mkv',
+                    ],
+                ],
+            ], 200),
+            "*/Items/{$seriesId}/Refresh*" => Http::response([], 204),
+            '*/Library/Refresh*' => Http::response([], 204),
+        ]);
+
+        // 1. Verificar que ambos S01E02 aparecen por separado y marcados como duplicados
+        $listResponse = $this->actingAs($this->user)->getJson('/api/admin/media/series/episodes?'.http_build_query([
+            'folder_name' => 'Los Tres Chiflados (2026)',
+            'jellyfin_item_id' => $seriesId,
+        ]));
+
+        $listResponse->assertStatus(200)
+            ->assertJsonCount(3, 'data.managed_episodes')
+            ->assertJsonPath('data.managed_episodes.0.is_duplicate', false)
+            ->assertJsonPath('data.managed_episodes.1.is_duplicate', true)
+            ->assertJsonPath('data.managed_episodes.2.is_duplicate', true);
+
+        // 2. Renumerar el duplicado .mkv a S01E04 con título personalizado
+        $renameResponse = $this->actingAs($this->user)->patchJson('/api/admin/media/series/episodes', [
+            'r2_path' => 'shows/Los Tres Chiflados (2026)/Season 01/Los Tres Chiflados - S01E02.mkv',
+            'folder_name' => 'Los Tres Chiflados (2026)',
+            'series_title' => 'Los Tres Chiflados',
+            'season' => 1,
+            'episode' => 4,
+            'episode_title' => 'Especial',
+            'series_item_id' => $seriesId,
+        ]);
+
+        $renameResponse->assertStatus(200)
+            ->assertJsonPath('status', 'success')
+            ->assertJsonPath('new_path', 'shows/Los Tres Chiflados (2026)/Season 01/Los Tres Chiflados - S01E04 - Especial.mkv')
+            ->assertJsonPath('jellyfin_refresh_dispatched', true);
+
+        $this->assertFalse(Storage::disk('r2')->exists('shows/Los Tres Chiflados (2026)/Season 01/Los Tres Chiflados - S01E02.mkv'));
+        $this->assertTrue(Storage::disk('r2')->exists('shows/Los Tres Chiflados (2026)/Season 01/Los Tres Chiflados - S01E04 - Especial.mkv'));
+
+        // 3. Eliminar el S01E02.mp4 y confirmar que borra el video + subtítulo acompañante .es.srt
+        $deleteResponse = $this->actingAs($this->user)->deleteJson('/api/admin/media/series/episodes', [
+            'r2_path' => 'shows/Los Tres Chiflados (2026)/Season 01/Los Tres Chiflados - S01E02.mp4',
+            'series_item_id' => $seriesId,
+        ]);
+
+        $deleteResponse->assertStatus(200)
+            ->assertJsonPath('status', 'success')
+            ->assertJsonPath('jellyfin_refresh_dispatched', true);
+
+        $this->assertFalse(Storage::disk('r2')->exists('shows/Los Tres Chiflados (2026)/Season 01/Los Tres Chiflados - S01E02.mp4'));
+        $this->assertFalse(Storage::disk('r2')->exists('shows/Los Tres Chiflados (2026)/Season 01/Los Tres Chiflados - S01E02.es.srt'));
+        $this->assertTrue(Storage::disk('r2')->exists('shows/Los Tres Chiflados (2026)/Season 01/Los Tres Chiflados - S01E01.mp4'));
+
+        // 4. Rechazar rutas inválidas fuera de shows/ o con traversal
+        $this->actingAs($this->user)
+            ->deleteJson('/api/admin/media/series/episodes', [
+                'r2_path' => 'movies/Inception (2010)/Inception (2010).mkv',
+            ])
+            ->assertStatus(422);
+
+        $this->actingAs($this->user)
+            ->deleteJson('/api/admin/media/series/episodes', [
+                'r2_path' => 'shows/../movies/Inception.mkv',
+            ])
+            ->assertStatus(422);
     }
 }

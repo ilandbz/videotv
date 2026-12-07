@@ -51,6 +51,8 @@ Route::middleware('auth:sanctum')->group(function () {
         Route::get('/catalog', [AdminMediaUploadController::class, 'catalog']);
         Route::get('/series', [AdminMediaUploadController::class, 'series']);
         Route::get('/series/episodes', [AdminMediaUploadController::class, 'seriesEpisodes']);
+        Route::patch('/series/episodes', [AdminMediaUploadController::class, 'renameSeriesEpisode']);
+        Route::delete('/series/episodes', [AdminMediaUploadController::class, 'destroySeriesEpisode']);
         Route::post('/series', [AdminMediaUploadController::class, 'storeSeries']);
         Route::patch('/catalog/{itemId}', [AdminMediaUploadController::class, 'updateCatalogItem']);
         Route::delete('/catalog/{itemId}', [AdminMediaUploadController::class, 'destroyCatalogItem']);
